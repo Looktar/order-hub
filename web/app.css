@@ -130,3 +130,19 @@ ol.steps li { display: flex; align-items: center; gap: 10px; }
 .card-actions .btn.big { min-height: 48px; font-size: 15px; width: auto; }
 .btn.busy { opacity: .6; pointer-events: none; }
 .btn.danger { color: var(--bad); border-color: #E7B4B4; }
+
+/* 看板卡片上直接派单 */
+.ocard-wrap { display: flex; flex-direction: column; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); }
+.ocard-wrap > .ocard { border: 0; border-radius: var(--radius) var(--radius) 0 0; }
+.quick-assign { display: flex; gap: 6px; padding: 0 14px 14px; }
+.quick-assign select { flex: 1 1 auto; min-width: 0; min-height: 40px; font-size: 14px; }
+.quick-assign .btn { min-height: 40px; padding: 0 12px; }
+/* 账号管理 */
+.user-list { display: flex; flex-direction: column; }
+.user-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 0; border-top: 1px solid var(--line2); }
+.user-row:first-child { border-top: 0; }
+.user-main { flex: 1 1 200px; display: flex; flex-direction: column; min-width: 0; }
+.user-role { flex: 0 1 170px; display: flex; flex-direction: column; gap: 2px; }
+.user-role select { min-height: 40px; font-size: 14px; }
+.user-actions { flex: 1 1 100%; display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }
+@media (min-width: 700px) { .user-actions { flex: 0 1 auto; } }

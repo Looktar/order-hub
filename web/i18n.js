@@ -30,6 +30,7 @@ const D = {
   role_sales: ["销售", "Sales", "Ventas"],
   role_company: ["公司", "Company", "Empresa"],
   role_driver: ["司机", "Driver", "Conductor"],
+  role_admin: ["管理员", "Admin", "Administrador"],
   st_pending: ["待公司处理", "Pending review", "Pendiente"],
   st_assigned: ["已派给司机", "Assigned", "Asignado"],
   st_delivering: ["送货中", "Out for delivery", "En reparto"],
@@ -267,6 +268,21 @@ const D = {
   decrease: ["减少", "Decrease", "Disminuir"],
   increase: ["增加", "Increase", "Aumentar"],
   details: ["详情", "Details", "Detalles"],
+  // 管理员页面
+  accounts: ["账号管理", "Accounts", "Cuentas"],
+  accounts_intro: ["这里能看到所有人的角色，可以改角色、停用、重置密码或删除账号。", "See everyone's role here. You can change roles, disable accounts, reset passwords or delete accounts.", "Aquí ves el rol de cada persona. Puedes cambiar roles, desactivar cuentas, restablecer contraseñas o eliminar cuentas."],
+  admin_view_only: ["管理员可以查看所有订单，但派单、改单、取消要用公司账号。", "Admins can view all orders. Assigning, changing and cancelling need a company account.", "El administrador puede ver todos los pedidos. Para asignar, modificar o cancelar se necesita una cuenta de empresa."],
+  role_hint_admin: ["管理员：管理账号，能看全部订单，不能操作订单", "Admin: manages accounts, can view all orders, can't change them", "Administrador: gestiona cuentas, ve todos los pedidos, no los modifica"],
+  can_manage: ["也能管理账号", "Can also manage accounts", "También gestiona cuentas"],
+  role_changed: ["已把 {name} 改为{role}", "{name} is now {role}", "{name} ahora es {role}"],
+  change_role_confirm: ["确定把 {name} 的角色改为“{role}”吗？", "Change {name}'s role to \"{role}\"?", "¿Cambiar el rol de {name} a \"{role}\"?"],
+  delete_account: ["删除", "Delete", "Eliminar"],
+  delete_confirm: ["确定删除 {name} 的账号吗？删除后不能恢复。如果他有订单记录，历史里还会保留他的名字。", "Delete {name}'s account? This can't be undone. If they have order history, their name stays in past records.", "¿Eliminar la cuenta de {name}? No se puede deshacer. Si tiene pedidos, su nombre se conserva en el historial."],
+  you: ["你自己", "you", "tú"],
+  status: ["状态", "Status", "Estado"],
+  active_badge: ["正常", "active", "activa"],
+  quick_assign: ["派给", "Assign to", "Asignar a"],
+
 };
 
 const IDX = { zh: 0, en: 1, es: 2 };
@@ -322,6 +338,7 @@ const E = {
   company_only_cancel: ["只有公司可以取消订单", "Only the company can cancel orders", "Solo la empresa puede cancelar pedidos"],
   cannot_cancel_delivered: ["已送达的订单不能取消", "Delivered orders cannot be cancelled", "Los pedidos entregados no se pueden cancelar"],
   cancel_reason_required: ["取消订单必须填写原因", "A reason is required to cancel an order", "Se requiere un motivo para cancelar el pedido"],
+  admin_read_only: ["管理员只能查看订单，不能操作订单", "Admins can view orders but not change them", "Los administradores pueden ver los pedidos pero no modificarlos"],
   bad_lang: ["语言只能是 zh、en 或 es", "Language must be zh, en or es", "El idioma debe ser zh, en o es"],
 };
 export function errText(e) {

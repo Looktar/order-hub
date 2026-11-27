@@ -23,7 +23,8 @@ const DOCS = {
 
 const STATUS_ORDER = ["pending", "assigned", "delivering", "delivered"];
 const CATS = ["oil", "oil_filter", "tire", "rim"];
-const ROLES = ["sales", "company", "driver"];
+const ROLES = ["sales", "company", "driver", "admin"];
+const isAdmin = () => !!me && (me.is_admin || me.role === "admin");
 const statusLabel = (s) => t(`st_${s}`);
 const catLabel = (c) => t(`cat_${c}`);
 const roleLabel = (r) => t(`role_${r}`);
@@ -63,6 +64,7 @@ const I = {
   back: "M15 18l-6-6 6-6", plus: "M12 5v14M5 12h14", bell: "M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9|M10 21h4",
   cam: "M4 8h3l2-3h6l2 3h3v11H4z|M12 16.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z", gear: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z|M19 12a7 7 0 0 0-.1-1.2l2-1.6-2-3.4-2.4 1a7 7 0 0 0-2-1.2L14 3h-4l-.5 2.6a7 7 0 0 0-2 1.2l-2.4-1-2 3.4 2 1.6A7 7 0 0 0 5 12c0 .4 0 .8.1 1.2l-2 1.6 2 3.4 2.4-1a7 7 0 0 0 2 1.2L10 21h4l.5-2.6a7 7 0 0 0 2-1.2l2.4 1 2-3.4-2-1.6c.1-.4.1-.8.1-1.2z",
   check: "M5 12.5l4.5 4.5L19 7", logo: "M3 12a2 2 0 1 0 4 0a2 2 0 1 0-4 0|M10 12a2 2 0 1 0 4 0a2 2 0 1 0-4 0|M17 12a2 2 0 1 0 4 0a2 2 0 1 0-4 0|M7 12h3M14 12h3",
+  people: "M16 19v-1a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v1|M9 10a3 3 0 1 0 0-6 3 3 0 0 0 0 6z|M22 19v-1a4 4 0 0 0-3-3.9|M16 4.1a3 3 0 0 1 0 5.8",
   globe: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z|M3 12h18|M12 3a14 14 0 0 1 0 18|M12 3a14 14 0 0 0 0 18",
 };
 const fmtQty = (q) => String(Number(q));
@@ -156,6 +158,7 @@ function shell(...content) {
     h("span", { class: "grow" }),
     me.role === "sales" ? h("a", { href: "#/new", class: "btn primary", "aria-label": t("new_order") }, icon(I.plus, 16), h("span", { class: "t" }, t("new_order"))) : null,
     bell,
+    isAdmin() ? h("a", { href: "#/admin", class: "iconbtn", "aria-label": t("accounts") }, icon(I.people)) : null,
     h("a", { href: "#/settings", class: "iconbtn", "aria-label": t("settings") }, icon(I.gear)),
   );
   app.replaceChildren(top, h("main", {}, ...content));
@@ -244,7 +247,7 @@ function stageLine(o) {
 
 async function homeView() {
   const orders = await loadOrders();
-  if (me.role === "company") return boardView(orders);
+  if (me.role === "company" || me.role === "admin") return boardView(orders);
   const closed = (o) => o.status === "delivered" || o.status === "cancelled";
   const rank = { delivering: 0, assigned: 1, pending: 2 };
   const active = orders.filter((o) => !closed(o)).sort((a, b) =>
@@ -261,7 +264,12 @@ async function homeView() {
 }
 
 let boardFilter = "all";
-function boardView(orders) {
+let driversCache = null;
+async function boardView(orders) {
+  if (me.role === "company" && !driversCache) {
+    const { data } = await sb.from("profiles").select("id,name").eq("role", "driver").eq("active", true).order("name");
+    driversCache = data || [];
+  }
   const F = {
     all: ["f_all", (o) => o.status !== "cancelled"],
     modified: ["f_modified", (o) => !!o.modified_by && o.status !== "cancelled"],
@@ -281,9 +289,29 @@ function boardView(orders) {
     const visible = s === "delivered" ? list.slice(0, 30) : list;
     return h("section", { class: "col", "aria-label": statusLabel(s) },
       h("h2", {}, h("span", {}, statusLabel(s)), h("span", { class: "muted" }, list.length)),
-      visible.length ? visible.map(orderCard) : h("div", { class: "empty" }, t("no_orders")));
+      visible.length ? visible.map(me.role === "company" ? companyCard : orderCard) : h("div", { class: "empty" }, t("no_orders")));
   }));
-  shell(h("div", { class: "page" }, h("div", { class: "layout" }, filters, board)));
+  shell(h("div", { class: "page" },
+    me.role === "admin" ? h("div", { class: "info", style: "margin-bottom:16px" }, t("admin_view_only")) : null,
+    h("div", { class: "layout" }, filters, board)));
+}
+
+// 公司看板上的卡片：待处理、已派单的直接选司机派单
+function companyCard(o) {
+  const card = orderCard(o);
+  if (!["pending", "assigned"].includes(o.status) || !driversCache?.length) return card;
+  const wrap = h("div", { class: "ocard-wrap" }, card);
+  const sel = h("select", { class: "i", "aria-label": t("quick_assign"), "data-order": o.id },
+    h("option", { value: "" }, o.driver ? t("reassign_title") : t("choose_driver")),
+    driversCache.map((d) => h("option", { value: d.id }, d.name)));
+  const btn = h("button", { class: "btn primary", type: "button", "data-action": "quick-assign", onclick: async () => {
+    if (!sel.value) return toast(t("choose_driver_first"));
+    btn.disabled = true;
+    try { await rpc("assign_driver", { p_order: o.id, p_driver: sel.value, p_via: null }); toast(t("assigned_toast")); route(); }
+    catch (e) { toast(errText(e)); btn.disabled = false; }
+  } }, t("assign"));
+  wrap.append(h("div", { class: "quick-assign" }, sel, btn));
+  return wrap;
 }
 
 // ------------------------------------------------------------------ 新建订单（销售）
@@ -702,44 +730,75 @@ async function settingsView() {
         } }, t("create_token"))),
       tokenBox),
   ];
-  if (me.is_admin) sec.push(await adminSection());
+  if (isAdmin()) sec.push(h("a", { href: "#/admin", class: "btn" }, icon(I.people, 16), t("accounts")));
   sec.push(h("button", { class: "btn", type: "button", onclick: async () => { await sb.auth.signOut(); me = null; loginView(); } }, t("sign_out")));
   shell(h("div", { class: "narrow stack" }, h("h1", { style: "font-size:20px" }, t("settings")), ...sec));
 }
 
-async function adminSection() {
+async function adminView() {
+  if (!isAdmin()) { location.hash = "#/"; return; }
+  driversCache = null;  // 司机名单可能会变，回看板时重新读
   const users = await api("/admin/users");
-  const f = { name: h("input", { class: "i" }), login: h("input", { class: "i", placeholder: t("login_ph") }),
-    pw: h("input", { class: "i", type: "text", placeholder: t("password_ph") }),
-    role: h("select", { class: "i" }, ROLES.map((k) => h("option", { value: k }, roleLabel(k)))),
-    lang: h("select", { class: "i" }, Object.entries(LANGS).map(([k, v]) => h("option", { value: k, selected: getLang() === k }, v))) };
+  const f = { name: h("input", { class: "i", id: "nu-name" }), login: h("input", { class: "i", id: "nu-login", placeholder: t("login_ph") }),
+    pw: h("input", { class: "i", id: "nu-pw", type: "text", placeholder: t("password_ph") }),
+    role: h("select", { class: "i", id: "nu-role" }, ROLES.map((k) => h("option", { value: k }, roleLabel(k)))),
+    lang: h("select", { class: "i", id: "nu-lang" }, Object.entries(LANGS).map(([k, v]) => h("option", { value: k, selected: getLang() === k }, v))) };
+  const patch = async (u, body, okMsg) => {
+    try { const r = await api(`/admin/users/${u.id}`, { method: "PATCH", body: JSON.stringify(body) }); toast(okMsg || r.message); }
+    catch (e) { toast(errText(e)); }
+    route();
+  };
+  const row = (u) => {
+    const self = u.id === me.id;
+    const roleSel = h("select", { class: "i", "aria-label": t("role"), "data-user": u.login || u.id, onchange: async (e) => {
+      const role = e.target.value;
+      if (!confirm(t("change_role_confirm", { name: u.name, role: roleLabel(role) }))) { e.target.value = u.role; return; }
+      await patch(u, { role }, t("role_changed", { name: u.name, role: roleLabel(role) }));
+    } }, ROLES.map((k) => h("option", { value: k, selected: u.role === k }, roleLabel(k))));
+    return h("div", { class: "user-row", "data-login": u.login || "", style: u.active ? "" : "opacity:.6" },
+      h("div", { class: "user-main" },
+        h("strong", {}, u.name, self ? h("span", { class: "tiny muted" }, ` (${t("you")})`) : null),
+        h("span", { class: "tiny muted" }, [u.login, LANGS[u.lang], u.active ? t("active_badge") : t("disabled_badge"),
+          u.tokens ? `${u.tokens} token` : null].filter(Boolean).join(" · "))),
+      h("div", { class: "user-role" }, roleSel,
+        u.role === "company" ? h("label", { class: "row tiny", style: "gap:6px;min-height:32px" },
+          h("input", { type: "checkbox", checked: u.is_admin, disabled: self, onchange: (e) => patch(u, { is_admin: e.target.checked }) }), t("can_manage")) : null),
+      h("div", { class: "user-actions" },
+        h("button", { class: "btn link", type: "button", onclick: async () => {
+          const pw = prompt(t("new_password_prompt", { name: u.name })); if (!pw) return;
+          try { await api(`/admin/users/${u.id}/password`, { method: "POST", body: JSON.stringify({ password: pw }) }); toast(t("password_reset")); } catch (e) { toast(errText(e)); }
+        } }, t("reset_password")),
+        u.tokens ? h("button", { class: "btn link", type: "button", onclick: async () => {
+          await api(`/admin/users/${u.id}/tokens/reset`, { method: "POST" }); toast(t("tokens_revoked")); route(); } }, t("revoke_tokens")) : null,
+        self ? null : h("button", { class: "btn link", type: "button", "data-action": "toggle-active", onclick: () => patch(u, { active: !u.active }) }, u.active ? t("disable") : t("enable")),
+        self ? null : h("button", { class: "btn link danger", type: "button", "data-action": "delete-user", onclick: async () => {
+          if (!confirm(t("delete_confirm", { name: u.name }))) return;
+          try { const r = await api(`/admin/users/${u.id}`, { method: "DELETE" }); toast(r.message); } catch (e) { toast(errText(e)); }
+          route();
+        } }, t("delete_account"))));
+  };
   const groups = ROLES.map((r) => {
     const list = users.filter((u) => u.role === r);
-    return h("div", { class: "stack", style: "gap:6px" }, h("span", { class: "small muted" }, `${roleLabel(r)} · ${list.length}`),
-      list.map((u) => h("div", { class: "row", style: `justify-content:space-between;${u.active ? "" : "opacity:.55"}` },
-        h("span", {}, u.name, h("span", { class: "tiny muted" }, ` · ${u.login || ""} · ${LANGS[u.lang] || ""}${u.is_admin ? " · " + t("admin_badge") : ""}${u.active ? "" : " · " + t("disabled_badge")}`)),
-        h("span", { class: "row", style: "gap:4px" },
-          h("button", { class: "btn link", type: "button", onclick: async () => {
-            const pw = prompt(t("new_password_prompt", { name: u.name })); if (!pw) return;
-            try { await api(`/admin/users/${u.id}/password`, { method: "POST", body: JSON.stringify({ password: pw }) }); toast(t("password_reset")); } catch (e) { toast(errText(e)); }
-          } }, t("reset_password")),
-          u.tokens ? h("button", { class: "btn link", type: "button", onclick: async () => {
-            await api(`/admin/users/${u.id}/tokens/reset`, { method: "POST" }); toast(t("tokens_revoked")); route(); } }, t("revoke_tokens")) : null,
-          u.id === me.id ? null : h("button", { class: "btn link danger", type: "button", onclick: async () => {
-            await api(`/admin/users/${u.id}`, { method: "PATCH", body: JSON.stringify({ active: !u.active }) }); route(); } }, u.active ? t("disable") : t("enable"))))));
+    return h("section", { class: "card", "data-role": r },
+      h("h2", {}, `${roleLabel(r)} · ${list.length}`),
+      r === "admin" ? h("p", { class: "tiny muted", style: "margin:0" }, t("role_hint_admin")) : null,
+      list.length ? h("div", { class: "user-list" }, list.map(row)) : h("span", { class: "tiny muted" }, t("none_yet")));
   });
-  return h("section", { class: "card" }, h("h2", {}, t("admin_title")), ...groups,
-    h("h2", { style: "margin-top:8px" }, t("add_account")),
-    h("div", { class: "grid2" }, h("label", { class: "f" }, t("name"), f.name), h("label", { class: "f" }, t("role"), f.role),
-      h("label", { class: "f" }, t("login"), f.login), h("label", { class: "f" }, t("initial_password"), f.pw),
-      h("label", { class: "f" }, t("user_lang"), f.lang)),
-    h("p", { class: "tiny muted", style: "margin:0" }, t("no_email_hint")),
-    h("button", { class: "btn primary", type: "button", onclick: async () => {
-      try {
-        const r = await api("/admin/users", { method: "POST", body: JSON.stringify({ name: f.name.value, role: f.role.value, login: f.login.value, password: f.pw.value, lang: f.lang.value }) });
-        toast(r.message); route();
-      } catch (e) { toast(errText(e)); }
-    } }, t("add")));
+  shell(h("div", { class: "narrow stack", style: "max-width:860px" },
+    h("h1", { style: "font-size:20px" }, t("accounts")),
+    h("p", { class: "small muted", style: "margin:0" }, t("accounts_intro")),
+    ...groups,
+    h("section", { class: "card", "data-section": "add-account" }, h("h2", {}, t("add_account")),
+      h("div", { class: "grid2" }, h("label", { class: "f", for: "nu-name" }, t("name"), f.name), h("label", { class: "f", for: "nu-role" }, t("role"), f.role),
+        h("label", { class: "f", for: "nu-login" }, t("login"), f.login), h("label", { class: "f", for: "nu-pw" }, t("initial_password"), f.pw),
+        h("label", { class: "f", for: "nu-lang" }, t("user_lang"), f.lang)),
+      h("p", { class: "tiny muted", style: "margin:0" }, t("no_email_hint")),
+      h("button", { class: "btn primary", type: "button", "data-action": "add-user", onclick: async () => {
+        try {
+          const r = await api("/admin/users", { method: "POST", body: JSON.stringify({ name: f.name.value, role: f.role.value, login: f.login.value, password: f.pw.value, lang: f.lang.value }) });
+          toast(r.message); route();
+        } catch (e) { toast(errText(e)); }
+      } }, t("add")))));
 }
 
 // ------------------------------------------------------------------ 路由与启动
@@ -754,6 +813,7 @@ async function route() {
     else if ((m = hash.match(/^#\/order\/(\d+)$/))) await orderView(Number(m[1]));
     else if (hash === "#/notifications") await notificationsView();
     else if (hash === "#/settings") await settingsView();
+    else if (hash === "#/admin") await adminView();
     else await homeView();
     window.scrollTo(0, 0);
   } catch (e) {

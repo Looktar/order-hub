@@ -44,7 +44,7 @@ export TOKEN="oh_..."
 curl -s "$API/me" -H "Authorization: Bearer $TOKEN"
 ```
 
-返回 `role` 字段：`sales`、`company` 或 `driver`。下面只做你这个角色能做的事。
+返回 `role` 字段：`sales`、`company`、`driver` 或 `admin`。下面只做你这个角色能做的事。`admin`（管理员）只能查看全部订单，不能派单、改单或取消。
 
 ## 4. 所有角色都要做的事：定期查看通知
 

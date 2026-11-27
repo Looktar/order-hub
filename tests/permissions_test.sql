@@ -227,6 +227,23 @@ select t.fails($$select public.assign_driver(2, '00000000-0000-0000-0000-0000000
 select t.fails($$select public.cancel_order(2, '再取消一次')$$, '不能重复取消');
 reset role;
 
+-- 管理员角色
+reset role;
+insert into auth.users (id) values ('00000000-0000-0000-0000-0000000000a9');
+insert into public.profiles (id, name, role, is_admin) values ('00000000-0000-0000-0000-0000000000a9', '管理员甲', 'admin', true);
+set role authenticated;
+select t.as_user('00000000-0000-0000-0000-0000000000a9');
+select t.ok((select count(*) from public.orders) = 2, '管理员能看到全部订单');
+select t.ok(public.order_detail(1) is not null, '管理员能看订单详情');
+select t.fails($$select public.assign_driver(1, '00000000-0000-0000-0000-00000000d001')$$, '管理员不能派单');
+select t.fails($$select public.modify_order(1, '{"fields":{"note":"x"}}', 'x')$$, '管理员不能改单');
+select t.fails($$select public.cancel_order(1, 'x')$$, '管理员不能取消订单');
+select t.fails($$select public.submit_order('{"customer":"x","items":[{"category":"oil","qty":1}]}')$$, '管理员不能下单');
+reset role;
+select t.ok(app.user_has_history('00000000-0000-0000-0000-00000000a001'), '销售甲有订单记录');
+select t.ok(not app.user_has_history('00000000-0000-0000-0000-0000000000a9'), '新管理员没有订单记录');
+select t.ok((app.role_i18n('admin')->>'es') = 'administrador', '管理员角色有三语名称');
+
 -- 多语言
 reset role;
 select t.ok((select count(*) from public.events where summary_i18n ?& array['zh', 'en', 'es']) = (select count(*) from public.events), '每条通知都有中英西三种语言');

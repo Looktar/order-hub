@@ -94,31 +94,50 @@ const orderIdFromUrl = (page) => Number((page.url().match(/order\/(\d+)/) || [])
 role = "管理员";
 let { ctx, page } = await open(DESK, "boss@example.com", "boss-pass-1234");
 await step("看板能打开", async () => { await page.waitForSelector(".board"); await shot(page, "看板"); ok("看板能打开", true); }, page);
-await step("账号管理", async () => {
-  await page.click("a[href='#/settings']");
-  await page.waitForSelector("text=账号管理");
-  await shot(page, "设置与账号管理");
+await step("账号管理页面", async () => {
+  await page.click("a[href='#/admin']");
+  await page.waitForSelector("h1:has-text('账号管理')");
+  const body = await text(page);
+  ok("账号管理页按角色列出所有人", /销售 ·/.test(body) && /公司 ·/.test(body) && /司机 ·/.test(body) && /管理员 ·/.test(body));
+  await shot(page, "账号管理");
   // 密码太短
-  const add = page.locator("section:has-text('添加账号')").last();
-  await add.locator("label:has-text('姓名') input").fill("测试销售三");
-  await add.locator("label:has-text('登录名') input").fill("ventas03");
-  await add.locator("label:has-text('初始密码') input").fill("123");
-  const t1 = await clickForToast(page, add.locator("button:has-text('添加')"));
+  await page.fill("#nu-name", "测试销售三");
+  await page.fill("#nu-login", "ventas03");
+  await page.fill("#nu-pw", "123");
+  const t1 = await clickForToast(page, page.locator("button[data-action=add-user]"));
   ok("密码太短时给出提示", /8/.test(t1), t1);
-  // 正常添加一个西班牙语销售
-  await add.locator("label:has-text('初始密码') input").fill("pass-ventas03");
-  await add.locator("label:has-text('语言') select").selectOption("es");
-  const t2 = await clickForToast(page, add.locator("button:has-text('添加')"));
+  await page.fill("#nu-pw", "pass-ventas03");
+  await page.selectOption("#nu-lang", "es");
+  const t2 = await clickForToast(page, page.locator("button[data-action=add-user]"));
   ok("能添加新销售账号", /ventas03/.test(t2), t2);
-  await page.waitForTimeout(800);
-  ok("新账号出现在列表里，语言是 Español", /测试销售三[\s\S]*ventas03[\s\S]*Español/.test(await text(page)));
+  await page.waitForSelector(".user-row[data-login='ventas03']");
+  ok("新账号出现在销售里，语言是 Español", /Español/.test(await page.locator(".user-row[data-login='ventas03']").innerText()));
   // 同一个登录名再加一次
-  await add.locator("label:has-text('姓名') input").fill("重复");
-  await add.locator("label:has-text('登录名') input").fill("ventas03");
-  await add.locator("label:has-text('初始密码') input").fill("pass-ventas03");
-  const t3 = await clickForToast(page, add.locator("button:has-text('添加')"));
+  await page.fill("#nu-name", "重复");
+  await page.fill("#nu-login", "ventas03");
+  await page.fill("#nu-pw", "pass-ventas03");
+  const t3 = await clickForToast(page, page.locator("button[data-action=add-user]"));
   ok("重复的登录名会被拒绝，并用中文说明", /已经有人用了/.test(t3), t3);
-  await shot(page, "添加账号后");
+  // 再建一个临时账号，用来改角色和删除
+  await page.fill("#nu-name", "临时工");
+  await page.fill("#nu-login", "temp09");
+  await page.fill("#nu-pw", "pass-temp09");
+  await page.selectOption("#nu-role", "driver");
+  await clickForToast(page, page.locator("button[data-action=add-user]"));
+  await page.waitForSelector("section[data-role=driver] .user-row[data-login='temp09']");
+  await page.locator(".user-row[data-login='temp09'] select").selectOption("admin");
+  await page.waitForSelector("section[data-role=admin] .user-row[data-login='temp09']");
+  ok("在列表里直接改角色（司机改成管理员）", true);
+  await shot(page, "改角色后");
+  await page.locator(".user-row[data-login='temp09'] button[data-action=toggle-active]").click();
+  await page.waitForTimeout(1200);
+  ok("能停用账号", /已停用/.test(await page.locator(".user-row[data-login='temp09']").innerText()));
+  const t4 = await clickForToast(page, page.locator(".user-row[data-login='temp09'] button[data-action=delete-user]"));
+  ok("没有订单记录的账号能直接删除", /已删除/.test(t4), t4);
+  await page.waitForTimeout(800);
+  ok("删除后列表里没有了", (await page.locator(".user-row[data-login='temp09']").count()) === 0);
+  ok("自己那一行没有停用和删除按钮", (await page.locator(".user-row:has-text('你自己') [data-action]").count()) === 0);
+  await shot(page, "删除账号后");
 }, page);
 await step("令牌生成与作废", async () => {
   await page.fill("#tlabel", "测试Agent");
@@ -236,13 +255,17 @@ await step("派单与改派", async () => {
   ok("执行状态里有派单时间", (await page.locator("ol.steps time").count()) >= 2);
   await shot(page, "派单后详情");
 }, page);
-await step("第二张单派给老王", async () => {
-  await page.goto(WEB + `#/order/${cancelOrder}`);
-  await page.waitForSelector("h1:has-text('要取消的汽修')");
-  await page.selectOption("#drv", { label: "司机老王" });
-  await page.click("button[data-action=assign]");
-  await page.waitForSelector("text=改派司机");
-  ok("第二张单已派给老王", true);
+await step("在看板上直接把第二张单派给老王", async () => {
+  await page.goto(WEB + "#/");
+  await page.waitForSelector(".board");
+  const sel = page.locator(`select[data-order='${cancelOrder}']`);
+  ok("待处理的卡片上有派单下拉框", (await sel.count()) === 1);
+  await sel.selectOption({ label: "司机老王" });
+  await shot(page, "看板直接派单");
+  await page.locator(".ocard-wrap", { has: sel }).locator("button[data-action=quick-assign]").click();
+  await page.waitForFunction((id) => /已派给司机/.test(document.querySelector(`section[aria-label='已派给司机']`)?.innerText || "") &&
+    !!document.querySelector(`section[aria-label='已派给司机'] a[href='#/order/${id}']`), cancelOrder, { timeout: 10000 });
+  ok("派单后卡片移到“已派给司机”一栏", true);
   await page.goto(WEB + `#/order/${newOrder}`);
   await page.waitForSelector("text=修改与通知记录");
 }, page);
@@ -439,6 +462,21 @@ await step("看通知和最终结果", async () => {
   ok("执行状态四个环节都有时间", (await page.locator("ol.steps time").count()) === 4);
   ok("划线的原数量是销售更正后的 12 箱，不是更正前的 10 箱", (await page.locator("table.t .was").first().innerText()).includes("12"));
   await shot(page, "订单最终-销售");
+}, page);
+await ctx.close();
+
+role = "管理员角色";
+({ ctx, page } = await open(DESK, "admin02", "pass-admin02"));
+await step("管理员角色只能看订单", async () => {
+  await page.waitForSelector(".board");
+  ok("管理员看到全部订单的看板和提示", /不能|need a company/.test(await text(page)) || /派单、改单、取消要用公司账号/.test(await text(page)));
+  ok("管理员的看板卡片上没有派单下拉框", (await page.locator("select[data-order]").count()) === 0);
+  await shot(page, "看板只读");
+  await page.goto(WEB + `#/order/${newOrder}`);
+  await page.waitForSelector("text=修改与通知记录");
+  ok("管理员打开订单没有修改、派单、取消按钮", (await page.locator("a:has-text('修改订单'), #drv, a[data-action=cancel]").count()) === 0);
+  ok("顶部有账号管理入口", (await page.locator("a[href='#/admin']").count()) === 1);
+  await shot(page, "订单只读");
 }, page);
 await ctx.close();
 

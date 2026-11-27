@@ -46,7 +46,7 @@ export TOKEN="oh_..."
 curl -s "$API/me" -H "Authorization: Bearer $TOKEN"
 ```
 
-The `role` field is `sales`, `company` or `driver`. Only do what that role can do.
+The `role` field is `sales`, `company`, `driver` or `admin`. Only do what that role can do. An `admin` can view all orders but cannot assign, change or cancel them.
 
 ## 4. Every role: check notifications regularly
 

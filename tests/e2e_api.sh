@@ -144,6 +144,33 @@ expect "取消后司机不能出发" "400" "$(code "$D2" POST /orders/$O3/start)
 expect "取消后的报错代码" "order_cancelled" "$(call "$D2" POST /orders/$O3/start | jq -r .code)"
 expect "已送达的订单不能取消" "400" "$(code "$C1" POST /orders/$O1/cancel '{"reason":"x"}')"
 
+# ---------- 管理员：改角色、删账号 ----------
+mk 临时司机 driver temp01 > /dev/null
+TMP=$(call "$BOSS" GET /admin/users | jq -r '.[] | select(.login=="temp01") | .id')
+expect "管理员把临时司机改成销售" "200" "$(code "$BOSS" PATCH /admin/users/$TMP '{"role":"sales"}')"
+expect "角色已改" "sales" "$(call "$BOSS" GET /admin/users | jq -r '.[] | select(.login=="temp01") | .role')"
+expect "不能把角色改成不存在的" "400" "$(code "$BOSS" PATCH /admin/users/$TMP '{"role":"boss"}')"
+expect "管理员不能删自己" "400" "$(code "$BOSS" DELETE /admin/users/$(call "$BOSS" GET /me | jq -r .id))"
+expect "没有订单记录的账号整个删掉" "full" "$(call "$BOSS" DELETE /admin/users/$TMP | jq -r .deleted)"
+expect "删掉后列表里没有了" "0" "$(call "$BOSS" GET /admin/users | jq '[.[] | select(.login=="temp01")] | length')"
+expect "删掉的账号不能登录" "null" "$(curl -s "$API_URL/auth/v1/token?grant_type=password" -H "apikey: $ANON_KEY" -H "Content-Type: application/json" -d "{\"email\":\"temp01@$D\",\"password\":\"pass-temp01\"}" | jq -r .access_token)"
+U_SB=$(call "$BOSS" GET /admin/users | jq -r '.[] | select(.login=="sales-b") | .id')
+expect "有订单记录的账号只删登录" "login_only" "$(call "$BOSS" DELETE /admin/users/$U_SB | jq -r .deleted)"
+expect "被删的销售乙不能再登录" "null" "$(curl -s "$API_URL/auth/v1/token?grant_type=password" -H "apikey: $ANON_KEY" -H "Content-Type: application/json" -d "{\"email\":\"sales-b@$D\",\"password\":\"pass-sales-b\"}" | jq -r .access_token)"
+expect "被删的销售乙的 Agent 令牌失效" "401" "$(code "$SB" GET /orders)"
+expect "订单历史里还保留销售乙的名字" "销售乙" "$(call "$C1" GET /orders/$O2 | jq -r .sales.name)"
+expect "登录名空出来可以重新用" "201" "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$FN/admin/users" -H "Authorization: Bearer $BOSS" -H "Content-Type: application/json" -d '{"name":"新销售乙","role":"sales","login":"sales-b","password":"pass-sales-b"}')"
+mk 管理员二 admin admin02 > /dev/null
+A2_W=$(login admin02@$D pass-admin02); A2=$(tok "$A2_W" 管理员Agent)
+expect "管理员角色能看全部订单" "true" "$(call "$A2" GET /orders | jq 'length >= 3')"
+expect "管理员角色不能派单" "403" "$(code "$A2" POST /orders/$O1/assign '{"driver_name":"司机老李"}')"
+expect "管理员角色能管理账号" "200" "$(code "$A2_W" GET /admin/users)"
+U_A2=$(call "$BOSS" GET /admin/users | jq -r '.[] | select(.login=="admin02") | .id')
+U_BOSS=$(call "$BOSS" GET /me | jq -r .id)
+expect "管理员二能把老板的管理权限关掉（还有管理员二在）" "200" "$(code "$A2_W" PATCH /admin/users/$U_BOSS '{"is_admin":false}')"
+expect "管理员不能取消自己的管理员身份" "400" "$(code "$A2_W" PATCH /admin/users/$U_A2 '{"role":"sales"}')"
+expect "把老板的管理权限恢复" "200" "$(code "$A2_W" PATCH /admin/users/$U_BOSS '{"is_admin":true}')"
+
 # ---------- 令牌作废 ----------
 U_D1=$(call "$BOSS" GET /admin/users | jq -r '.[] | select(.login=="wang01") | .id')
 call "$BOSS" POST /admin/users/$U_D1/tokens/reset > /dev/null

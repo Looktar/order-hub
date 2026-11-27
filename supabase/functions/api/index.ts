@@ -32,7 +32,8 @@ const sql = postgres(DB_URL, {
 const admin = createClient(SUPABASE_URL, SERVICE_KEY, { auth: { persistSession: false } });
 
 type Caller = { userId: string; via: string; viaToken: boolean; lang: Lang };
-type Profile = { id: string; name: string; role: "sales" | "company" | "driver"; is_admin: boolean; active: boolean; lang: Lang };
+type Profile = { id: string; name: string; role: "sales" | "company" | "driver" | "admin"; is_admin: boolean; active: boolean; lang: Lang };
+const ROLES = ["sales", "company", "driver", "admin"];
 
 class HttpError extends Error {
   constructor(public status: number, public key: string, public params: Record<string, unknown> = {}) { super(key); }
@@ -123,8 +124,15 @@ async function profileOf(c: Caller): Promise<Profile> {
 
 async function requireAdmin(c: Caller) {
   const p = await profileOf(c);
-  if (!p.is_admin) throw new HttpError(403, "admin_only");
+  if (!p.is_admin && p.role !== "admin") throw new HttpError(403, "admin_only");
   return p;
+}
+
+// 至少要留一个能管理账号的人
+async function adminsLeftWithout(uid: string) {
+  const r = await sql`select count(*)::int as n from public.profiles
+                       where active and deleted_at is null and (is_admin or role = 'admin') and id <> ${uid}`;
+  return r[0].n as number;
 }
 
 async function body(req: Request): Promise<Record<string, unknown>> {
@@ -168,7 +176,7 @@ async function route(req: Request, setLang: (l: Lang) => void): Promise<Response
 
   if (path === "/me" && m === "GET") {
     const p = await profileOf(c);
-    return json({ ...p, via: c.via, reply_lang: L });
+    return json({ ...p, is_admin: p.is_admin || p.role === "admin", via: c.via, reply_lang: L });
   }
 
   // 订单列表
@@ -326,7 +334,7 @@ async function route(req: Request, setLang: (l: Lang) => void): Promise<Response
     if (path === "/admin/users" && m === "GET") {
       const rows = await sql`select p.id, p.name, p.role, p.is_admin, p.active, p.login, p.lang, p.created_at,
                                     (select count(*) from public.agent_tokens t where t.user_id = p.id and t.revoked_at is null)::int as tokens
-                               from public.profiles p order by p.role, p.name`;
+                               from public.profiles p where p.deleted_at is null order by p.role, p.name`;
       return json(rows);
     }
     if (path === "/admin/users" && m === "POST") {
@@ -337,32 +345,64 @@ async function route(req: Request, setLang: (l: Lang) => void): Promise<Response
       const password = String(b.password ?? "");
       const lang = pickLang(b.lang as string, L);
       if (!name) throw new HttpError(400, "name_required");
-      if (!["sales", "company", "driver"].includes(role)) throw new HttpError(400, "role_invalid");
+      if (!ROLES.includes(role)) throw new HttpError(400, "role_invalid");
       if (password.length < 8) throw new HttpError(400, "password_short");
       const email = loginToEmail(login);
       const { data, error } = await admin.auth.admin.createUser({ email, password, email_confirm: true });
       if (error && /already|registered|exists/i.test(error.message)) throw new HttpError(400, "login_taken", { login });
       if (error || !data.user) throw new HttpError(400, "create_user_failed", { reason: error?.message ?? "" });
       await sql`insert into public.profiles (id, name, role, is_admin, login, lang)
-                values (${data.user.id}, ${name}, ${role}, ${b.is_admin === true}, ${login.toLowerCase()}, ${lang})`;
+                values (${data.user.id}, ${name}, ${role}, ${b.is_admin === true || role === "admin"}, ${login.toLowerCase()}, ${lang})`;
       return json({ id: data.user.id, message: t(L, "user_created", { name, login }) }, 201);
     }
     if (seg[1] === "users" && seg[2]) {
       const uid = seg[2];
       if (seg.length === 3 && m === "PATCH") {
         const b = await body(req);
-        if (uid === c.userId && (b.active === false || b.is_admin === false)) throw new HttpError(400, "self_disable");
         if (b.lang != null && !["zh", "en", "es"].includes(String(b.lang))) throw new HttpError(400, "bad_lang");
+        if (b.role != null && !ROLES.includes(String(b.role))) throw new HttpError(400, "role_invalid");
+        const cur = await sql`select role, is_admin, active from public.profiles where id = ${uid} and deleted_at is null`;
+        if (!cur.length) throw new HttpError(404, "user_not_found");
+        const nextRole = (b.role as string) ?? cur[0].role;
+        const nextAdmin = nextRole === "admin" ? true : nextRole !== "company" ? false : ((b.is_admin as boolean) ?? cur[0].is_admin);
+        const nextActive = (b.active as boolean) ?? cur[0].active;
+        const losesAdmin = (cur[0].is_admin || cur[0].role === "admin") && (!nextAdmin || !nextActive);
+        if (uid === c.userId && losesAdmin) throw new HttpError(400, "self_disable");
+        if (losesAdmin && (await adminsLeftWithout(uid)) === 0) throw new HttpError(400, "last_admin");
         const r = await sql`update public.profiles set
               name = coalesce(${(b.name as string) ?? null}, name),
-              role = coalesce(${(b.role as string) ?? null}::public.user_role, role),
-              active = coalesce(${(b.active as boolean) ?? null}, active),
-              is_admin = coalesce(${(b.is_admin as boolean) ?? null}, is_admin),
+              role = ${nextRole}::public.user_role,
+              active = ${nextActive},
+              is_admin = ${nextAdmin},
               lang = coalesce(${(b.lang as string) ?? null}, lang)
             where id = ${uid} returning id`;
         if (!r.length) throw new HttpError(404, "user_not_found");
         if (b.active === false) await sql`update public.agent_tokens set revoked_at = now() where user_id = ${uid} and revoked_at is null`;
         return json({ message: t(L, "updated") });
+      }
+      if (seg.length === 3 && m === "DELETE") {
+        if (uid === c.userId) throw new HttpError(400, "self_delete");
+        const cur = await sql`select name, login, role, is_admin from public.profiles where id = ${uid} and deleted_at is null`;
+        if (!cur.length) throw new HttpError(404, "user_not_found");
+        if ((cur[0].is_admin || cur[0].role === "admin") && (await adminsLeftWithout(uid)) === 0) throw new HttpError(400, "last_admin");
+        const [{ h }] = await sql`select app.user_has_history(${uid}) as h`;
+        await sql`update public.agent_tokens set revoked_at = now() where user_id = ${uid} and revoked_at is null`;
+        if (!h) {
+          // 没有任何订单记录：整个账号删掉
+          await sql`delete from public.agent_tokens where user_id = ${uid}`;
+          await sql`delete from public.event_recipients where user_id = ${uid}`;
+          await sql`delete from public.profiles where id = ${uid}`;
+          const { error } = await admin.auth.admin.deleteUser(uid);
+          if (error) console.error("deleteUser", error.message);
+          return json({ deleted: "full", message: t(L, "user_deleted", { name: cur[0].name }) });
+        }
+        // 有订单记录：保留姓名给历史记录用，删掉登录（登录名空出来可以再用）
+        await sql`update public.profiles set active = false, is_admin = false, deleted_at = now(), login = null where id = ${uid}`;
+        const { error } = await admin.auth.admin.updateUserById(uid, {
+          email: `deleted-${uid}@${LOGIN_DOMAIN}`, password: crypto.randomUUID() + crypto.randomUUID(), ban_duration: "876000h",
+        });
+        if (error) console.error("retire user", error.message);
+        return json({ deleted: "login_only", message: t(L, "user_deleted_kept", { name: cur[0].name }) });
       }
       if (seg[3] === "password" && m === "POST") {
         const b = await body(req);
