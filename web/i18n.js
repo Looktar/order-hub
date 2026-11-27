@@ -211,7 +211,7 @@ const D = {
   create_token: ["生成令牌", "Create token", "Crear token"],
   token_block: ["接口地址：{api}\n令牌：{token}\n\n说明文档：{docs}", "API: {api}\nToken: {token}\n\nGuide: {docs}", "API: {api}\nToken: {token}\n\nGuía: {docs}"],
   copy_for_agent: ["复制给 Agent", "Copy for agent", "Copiar para el agente"],
-  copy_text: ["订单协作系统接口地址：{api}\n我的令牌：{token}\n用法说明：{docs}", "Order Hub API: {api}\nMy token: {token}\nHow to use it: {docs}", "API de Order Hub: {api}\nMi token: {token}\nCómo usarlo: {docs}"],
+  copy_text: ["请读 {docs} ，按第 4.1 节每 30 分钟查一次订单系统的新通知，有变化就告诉我，没有就不用说。\n接口地址：{api}\n我的令牌：{token}", "Please read {docs} and, following section 4.1, check the order system for new notifications every 30 minutes. Tell me when something changes; otherwise say nothing.\nAPI: {api}\nMy token: {token}", "Lee {docs} y, según la sección 4.1, revisa el sistema de pedidos cada 30 minutos. Avísame cuando haya cambios; si no, no digas nada.\nAPI: {api}\nMi token: {token}"],
   my_language: ["我的语言", "My language", "Mi idioma"],
   language_hint: ["网页、通知和你的 Agent 收到的回复都会用这个语言。", "The website, your notifications and replies to your agent will use this language.", "El sitio web, tus notificaciones y las respuestas a tu agente usarán este idioma."],
   admin_title: ["账号管理（管理员）", "Accounts (admin)", "Cuentas (administrador)"],
