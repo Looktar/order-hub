@@ -12,6 +12,7 @@
 import postgres from "npm:postgres@3.4.5";
 import { createClient } from "npm:@supabase/supabase-js@2.45.4";
 import { type Lang, pickLang, t } from "./messages.ts";
+import { checkDispatchSecret, dispatch, rememberFunctionsUrl, sendTest, vapidKeys } from "./push.ts";
 
 const DB_URL = Deno.env.get("SUPABASE_DB_URL")!;
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
@@ -158,7 +159,20 @@ async function route(req: Request, setLang: (l: Lang) => void): Promise<Response
   const m = req.method;
   const seg = path.split("/").filter(Boolean);
 
+  // 推送：公钥（不用登录）、数据库触发器调用的分发（用暗号）
+  if (path === "/push/key" && m === "GET") {
+    await rememberFunctionsUrl(sql, SUPABASE_URL);
+    return json({ publicKey: (await vapidKeys(sql)).publicKey });
+  }
+  if (path === "/push/dispatch" && m === "POST") {
+    if (!(await checkDispatchSecret(sql, req.headers.get("x-dispatch-secret")))) throw new HttpError(401, "bad_token");
+    const b = await body(req);
+    const ids = Array.isArray(b.event_ids) ? (b.event_ids as unknown[]).map(Number).filter(Number.isFinite) : [];
+    return json(await dispatch(sql, ids));
+  }
+
   if (path === "/" && m === "GET") {
+    rememberFunctionsUrl(sql, SUPABASE_URL).catch(() => {});
     const l = pickLang(requestedLang(req), req.headers.get("accept-language"));
     return json({
       name: t(l, "api_name"),
@@ -302,6 +316,34 @@ async function route(req: Request, setLang: (l: Lang) => void): Promise<Response
     const ids = Array.isArray(b.ids) ? (b.ids as number[]).map(Number) : null;
     const [{ n }] = await asUser(c, (tx) => tx`select public.mark_read(${ids}::bigint[]) as n`);
     return json({ marked: n });
+  }
+
+  // 推送订阅（每台设备一条）
+  if (path === "/push/subscribe" && m === "POST") {
+    const b = await body(req);
+    const sub = (b.subscription ?? {}) as { endpoint?: string; keys?: { p256dh?: string; auth?: string } };
+    if (!sub.endpoint || !/^https?:\/\//.test(sub.endpoint) || !sub.keys?.p256dh || !sub.keys?.auth) throw new HttpError(400, "push_bad_sub");
+    await profileOf(c);
+    await rememberFunctionsUrl(sql, SUPABASE_URL);
+    const site = String(b.site_url ?? "").slice(0, 300);
+    const ua = String(req.headers.get("user-agent") ?? "").slice(0, 200);
+    await sql`insert into public.push_subscriptions (user_id, endpoint, p256dh, auth, site_url, user_agent)
+              values (${c.userId}, ${sub.endpoint}, ${sub.keys.p256dh}, ${sub.keys.auth}, ${site}, ${ua})
+              on conflict (endpoint) do update set user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth,
+                site_url = excluded.site_url, user_agent = excluded.user_agent, failures = 0`;
+    return json({ message: t(L, "push_subscribed") }, 201);
+  }
+  if (path === "/push/subscribe" && m === "DELETE") {
+    const b = await body(req);
+    await sql`delete from public.push_subscriptions where user_id = ${c.userId} and endpoint = ${String(b.endpoint ?? "")}`;
+    return json({ message: t(L, "push_unsubscribed") });
+  }
+  if (path === "/push/status" && m === "GET") {
+    const r = await sql`select count(*)::int as n from public.push_subscriptions where user_id = ${c.userId}`;
+    return json({ devices: r[0].n });
+  }
+  if (path === "/push/test" && m === "POST") {
+    return json(await sendTest(sql, c.userId, L));
   }
 
   // 我的 Agent 令牌
