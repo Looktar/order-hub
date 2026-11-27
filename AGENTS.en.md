@@ -78,6 +78,22 @@ Each notification has `type`, `order_id` and a one-sentence `summary` in the use
 
 You are never notified about your own actions.
 
+## 4.1 Scheduled check: every 30 minutes
+
+If you can run scheduled tasks, do the following **every 30 minutes**. When your user says something like "check the order system for me every 30 minutes", set it up like this.
+
+1. `GET /notifications` (unread only).
+2. **Nothing new: say nothing.** Don't bother your user.
+3. Something new: group by order and tell your user in a sentence or two per order what happened. When an order was changed (`type` is `modified`), first `GET /orders/{order_id}` and explain what changed, who changed it and why.
+4. After you have told your user, `POST /notifications/read` to mark them as read so they aren't repeated next time.
+5. If the API returns 401 (token no longer valid), tell your user to create a new token on the website (Settings → My agent tokens), stop the scheduled check, and wait for the new token.
+
+Example message (for a sales rep):
+
+> Order #13 (Main Street Auto): driver Juan changed engine oil from 12 to 10 cases on site, reason "customer took fewer". Delivered at 2:20 pm with a proof-of-delivery photo.
+
+If you can't run scheduled tasks: do steps 1–4 every time your user talks to you.
+
 ## 5. Reading orders
 
 ```bash

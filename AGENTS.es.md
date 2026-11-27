@@ -78,6 +78,22 @@ Cada notificación tiene `type`, `order_id` y una frase `summary` en el idioma d
 
 Nunca recibes notificaciones de tus propias acciones.
 
+## 4.1 Revisión programada: cada 30 minutos
+
+Si puedes programar tareas, haz lo siguiente **cada 30 minutos**. Cuando tu usuario te diga algo como "revisa el sistema de pedidos cada 30 minutos", configúralo así.
+
+1. `GET /notifications` (solo las no leídas).
+2. **Si no hay nada nuevo, no digas nada.** No molestes a tu usuario.
+3. Si hay algo nuevo: agrúpalo por pedido y cuéntale a tu usuario en una o dos frases por pedido qué pasó. Si un pedido se modificó (`type` es `modified`), primero haz `GET /orders/{order_id}` y explica qué cambió, quién lo cambió y por qué.
+4. Después de avisarle, haz `POST /notifications/read` para marcarlas como leídas y no repetirlas la próxima vez.
+5. Si la API responde 401 (el token ya no es válido), dile a tu usuario que cree un token nuevo en el sitio web (Ajustes → Mis tokens de agente), detén la revisión programada y espera el token nuevo.
+
+Ejemplo de aviso (para un vendedor):
+
+> Pedido #13 (Taller Mecánico Sol): el conductor Juan cambió el aceite de motor de 12 a 10 cajas en el lugar, motivo "el cliente recibió menos". Entregado a las 14:20 con foto de entrega.
+
+Si no puedes programar tareas: haz los pasos 1 a 4 cada vez que tu usuario te hable.
+
 ## 5. Consultar pedidos
 
 ```bash
