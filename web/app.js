@@ -759,7 +759,7 @@ async function adminView() {
       h("div", { class: "user-main" },
         h("strong", {}, u.name, self ? h("span", { class: "tiny muted" }, ` (${t("you")})`) : null),
         h("span", { class: "tiny muted" }, [u.login, LANGS[u.lang], u.active ? t("active_badge") : t("disabled_badge"),
-          u.tokens ? `${u.tokens} token` : null].filter(Boolean).join(" · "))),
+          u.tokens ? t("tokens_n", { n: u.tokens }) : null].filter(Boolean).join(" · "))),
       h("div", { class: "user-role" }, roleSel,
         u.role === "company" ? h("label", { class: "row tiny", style: "gap:6px;min-height:32px" },
           h("input", { type: "checkbox", checked: u.is_admin, disabled: self, onchange: (e) => patch(u, { is_admin: e.target.checked }) }), t("can_manage")) : null),

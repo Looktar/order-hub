@@ -281,6 +281,7 @@ const D = {
   you: ["你自己", "you", "tú"],
   status: ["状态", "Status", "Estado"],
   active_badge: ["正常", "active", "activa"],
+  tokens_n: ["{n} 个令牌", "{n} token(s)", "{n} token(s)"],
   quick_assign: ["派给", "Assign to", "Asignar a"],
 
 };

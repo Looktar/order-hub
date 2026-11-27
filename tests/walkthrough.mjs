@@ -43,7 +43,8 @@ async function open(opts, login, pw, locale = "zh-CN", keepLang = false) {
       await page.waitForSelector("h1:has-text('设置')");
     }
     await page.goto(WEB + "#/");
-    await page.waitForSelector(".top");
+    await page.waitForSelector("h1:has-text('设置')", { state: "detached" });
+    await page.waitForSelector("main .board, main .list, main .empty");
   }
   return { ctx, page };
 }
@@ -140,6 +141,8 @@ await step("账号管理页面", async () => {
   await shot(page, "删除账号后");
 }, page);
 await step("令牌生成与作废", async () => {
+  await page.click("a[href='#/settings']");
+  await page.waitForSelector("#tlabel");
   await page.fill("#tlabel", "测试Agent");
   await page.click("button:has-text('生成令牌')");
   await page.waitForSelector(".code");
