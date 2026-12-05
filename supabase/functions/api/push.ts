@@ -40,7 +40,7 @@ async function sendOne(sql: postgres.Sql, keys: { publicKey: string; privateKey:
       JSON.stringify(payload),
       { vapidDetails: { subject: SUBJECT, publicKey: keys.publicKey, privateKey: keys.privateKey }, TTL: 6 * 3600, urgency: "high" },
     );
-    const res = await fetch(d.endpoint, { method: d.method, headers: d.headers as Record<string, string>, body: d.body as Uint8Array,
+    const res = await fetch(d.endpoint, { method: d.method, headers: d.headers as Record<string, string>, body: d.body as unknown as BodyInit,
       signal: AbortSignal.timeout(10000) });
     await res.body?.cancel();
     if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { statusCode: res.status });

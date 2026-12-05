@@ -13,10 +13,12 @@ import postgres from "npm:postgres@3.4.5";
 import { createClient } from "npm:@supabase/supabase-js@2.45.4";
 import { type Lang, pickLang, t } from "./messages.ts";
 import { checkDispatchSecret, dispatch, rememberFunctionsUrl, sendTest, vapidKeys } from "./push.ts";
+import { dispatchWebhooks, postWebhook, validWebhookUrl } from "./webhook.ts";
 
 const DB_URL = Deno.env.get("SUPABASE_DB_URL")!;
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+const FUNCTIONS_URL = `${SUPABASE_URL.replace(/\/+$/, "")}/functions/v1/api`;
 const LOGIN_DOMAIN = Deno.env.get("LOGIN_DOMAIN") ?? "users.order-hub.app";
 const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
 const DOCS = {
@@ -168,7 +170,8 @@ async function route(req: Request, setLang: (l: Lang) => void): Promise<Response
     if (!(await checkDispatchSecret(sql, req.headers.get("x-dispatch-secret")))) throw new HttpError(401, "bad_token");
     const b = await body(req);
     const ids = Array.isArray(b.event_ids) ? (b.event_ids as unknown[]).map(Number).filter(Number.isFinite) : [];
-    return json(await dispatch(sql, ids));
+    const [push, hooks] = await Promise.all([dispatch(sql, ids), dispatchWebhooks(sql, ids, FUNCTIONS_URL)]);
+    return json({ push, webhooks: hooks });
   }
 
   if (path === "/" && m === "GET") {
@@ -344,6 +347,38 @@ async function route(req: Request, setLang: (l: Lang) => void): Promise<Response
   }
   if (path === "/push/test" && m === "POST") {
     return json(await sendTest(sql, c.userId, L));
+  }
+
+  // 我的 Agent 接收网址（Webhook）：网页和 Agent 自己都能登记
+  if (path === "/webhook" && m === "GET") {
+    const r = await sql`select url, secret, created_at, last_ok_at, last_error, failures from public.agent_webhooks where user_id = ${c.userId}`;
+    return json(r[0] ?? { url: null });
+  }
+  if (path === "/webhook" && m === "PUT") {
+    const b = await body(req);
+    const url = validWebhookUrl(String(b.url ?? ""));
+    if (!url) throw new HttpError(400, "webhook_bad_url");
+    await profileOf(c);
+    await rememberFunctionsUrl(sql, SUPABASE_URL);
+    const r = await sql`insert into public.agent_webhooks (user_id, url) values (${c.userId}, ${url})
+                        on conflict (user_id) do update set url = excluded.url, failures = 0, last_error = null
+                        returning url, secret`;
+    return json({ ...r[0], message: t(L, "webhook_saved") });
+  }
+  if (path === "/webhook" && m === "DELETE") {
+    await sql`delete from public.agent_webhooks where user_id = ${c.userId}`;
+    return json({ message: t(L, "webhook_removed") });
+  }
+  if (path === "/webhook/test" && m === "POST") {
+    const r = await sql`select user_id, url, secret from public.agent_webhooks where user_id = ${c.userId}`;
+    if (!r.length) throw new HttpError(404, "webhook_none");
+    const p = await profileOf(c);
+    const res = await postWebhook(sql, r[0] as unknown as { user_id: string; url: string; secret: string }, {
+      type: "test", summary: t(L, "webhook_test_body"), lang: L, at: new Date().toISOString(),
+      recipient: { name: p.name, role: p.role }, notifications: `${FUNCTIONS_URL}/notifications`,
+    });
+    if (!res.ok) throw new HttpError(400, "webhook_test_failed", { error: res.error });
+    return json({ ok: true, message: t(L, "webhook_test_ok") });
   }
 
   // 我的 Agent 令牌

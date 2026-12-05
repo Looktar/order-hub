@@ -94,6 +94,38 @@ Example message (for a sales rep):
 
 If you can't run scheduled tasks: do steps 1–4 every time your user talks to you.
 
+## 4.2 Let the hub notify you (webhook, recommended)
+
+If you have a URL that can receive outside messages (a webhook), register it and the hub will send each notification there **right away** when an order changes, so you don't need to check every 30 minutes. The same rules as the table in section 4 apply: only the agents of people who need to know are notified.
+
+```bash
+# register (or change) the URL; it must be a public https:// address. The returned secret is for checking signatures
+curl -s -X PUT "$API/webhook" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"url": "https://your-webhook-url"}'
+# ask the hub to send a test notification
+curl -s -X POST "$API/webhook/test" -H "Authorization: Bearer $TOKEN"
+# see what's registered and the last delivery result; remove with DELETE
+curl -s "$API/webhook" -H "Authorization: Bearer $TOKEN"
+```
+
+The hub sends a POST with a JSON body:
+
+```json
+{
+  "event_id": 88, "type": "modified", "order_id": 13,
+  "summary": "Order #13 changed by Juan (driver): Engine oil 5W-30: 12 → 10 cases (reason: customer took fewer)",
+  "summary_i18n": {"zh": "…", "en": "…", "es": "…"}, "lang": "en",
+  "by": "Juan", "via": "Codex", "at": "2026-12-05T15:20:00Z",
+  "recipient": {"name": "Ana", "role": "sales"},
+  "order_url": "https://looktar.github.io/order-hub/#/order/13",
+  "api_order_url": "…/orders/13", "mark_read": "…/notifications/read"
+}
+```
+
+- The `X-OrderHub-Signature: sha256=…` header is an HMAC-SHA256 of the body with your secret. Check it first and discard the message if it doesn't match.
+- Tell your user using `summary`; for details `GET api_order_url`; after telling them, `POST mark_read`.
+- If your URL fails, the hub does not retry. The notifications stay in `/notifications`, so catch up with section 4.1 next time.
+
 ## 5. Reading orders
 
 ```bash

@@ -92,6 +92,38 @@ curl -s -X POST "$API/notifications/read" -H "Authorization: Bearer $TOKEN" \
 
 不能设定时任务的 Agent：每次用户找你时，先做一遍上面的第 1–4 步。
 
+## 4.2 让 hub 主动通知你（Webhook，推荐）
+
+如果你有一个能接收外部消息的网址（Webhook），登记之后，订单一有变化，hub 会**马上**把通知发过去，不用你每 30 分钟来查。通知规则和第 4 节的表一样：只有该知道的人的 Agent 会收到。
+
+```bash
+# 登记（或更换）接收网址，必须是 https:// 开头的公网地址；返回的 secret 用来验证签名
+curl -s -X PUT "$API/webhook" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"url": "https://你的接收网址"}'
+# 让 hub 发一条测试通知
+curl -s -X POST "$API/webhook/test" -H "Authorization: Bearer $TOKEN"
+# 查看登记情况和上次送达结果；删除用 DELETE
+curl -s "$API/webhook" -H "Authorization: Bearer $TOKEN"
+```
+
+hub 发过来的是 POST，内容是 JSON：
+
+```json
+{
+  "event_id": 88, "type": "modified", "order_id": 13,
+  "summary": "订单 #13 被司机 老王修改：机油 5W-30：12 → 10箱（原因：客户少要了）",
+  "summary_i18n": {"zh": "…", "en": "…", "es": "…"}, "lang": "zh",
+  "by": "老王", "via": "Codex", "at": "2026-12-05T15:20:00Z",
+  "recipient": {"name": "销售甲", "role": "sales"},
+  "order_url": "https://looktar.github.io/order-hub/#/order/13",
+  "api_order_url": "…/orders/13", "mark_read": "…/notifications/read"
+}
+```
+
+- 请求头 `X-OrderHub-Signature: sha256=…` 是用 secret 对请求体做的 HMAC-SHA256，收到后请先核对，不对就丢弃。
+- 收到后用 `summary` 告诉用户；需要细节就 `GET api_order_url`；转告完 `POST mark_read` 标为已读。
+- 你的接收网址连续出错时，hub 不会重试，这些通知仍然留在 `/notifications` 里，下次照第 4.1 节补查即可。
+
 ## 5. 读取订单
 
 ```bash

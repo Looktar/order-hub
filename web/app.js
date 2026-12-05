@@ -730,9 +730,32 @@ async function settingsView() {
         } }, t("create_token"))),
       tokenBox),
   ];
+  sec.push(await webhookSection());
   if (isAdmin()) sec.push(h("a", { href: "#/admin", class: "btn" }, icon(I.people, 16), t("accounts")));
   sec.push(h("button", { class: "btn", type: "button", onclick: async () => { await sb.auth.signOut(); me = null; loginView(); } }, t("sign_out")));
   shell(h("div", { class: "narrow stack" }, h("h1", { style: "font-size:20px" }, t("settings")), ...sec));
+}
+
+// Agent 接收网址（Webhook）
+async function webhookSection() {
+  const wh = await api("/webhook").catch(() => ({ url: null }));
+  const url = h("input", { class: "i", id: "whurl", type: "url", inputmode: "url", placeholder: "https://…", value: wh.url || "" });
+  const status = wh.url ? h("p", { class: "tiny muted", style: "margin:0" },
+    wh.last_error ? t("webhook_last_error", { e: wh.last_error }) : wh.last_ok_at ? t("webhook_last_ok", { t: fmtTime(wh.last_ok_at) }) : t("webhook_none_yet")) : null;
+  const run = (fn) => async (e) => { const b = e.currentTarget; b.disabled = true; try { await fn(); } catch (ex) { toast(errText(ex)); } b.disabled = false; };
+  return h("section", { class: "card", "data-section": "webhook" },
+    h("h2", {}, t("webhook_title")),
+    h("p", { class: "small muted", style: "margin:0" }, t("webhook_intro")),
+    h("label", { class: "f", for: "whurl" }, t("webhook_url"), url),
+    h("div", { class: "row" },
+      h("button", { class: "btn primary", type: "button", "data-action": "save-webhook", onclick: run(async () => {
+        const r = await api("/webhook", { method: "PUT", body: JSON.stringify({ url: url.value }) }); toast(r.message); route(); }) }, t("save")),
+      wh.url ? h("button", { class: "btn", type: "button", "data-action": "test-webhook", onclick: run(async () => {
+        const r = await api("/webhook/test", { method: "POST" }); toast(r.message); }) }, t("send_test")) : null,
+      wh.url ? h("button", { class: "btn link danger", type: "button", onclick: run(async () => {
+        const r = await api("/webhook", { method: "DELETE" }); toast(r.message); route(); }) }, t("remove")) : null),
+    status,
+    wh.secret ? h("details", {}, h("summary", { class: "tiny muted" }, t("webhook_secret")), h("div", { class: "code" }, wh.secret)) : null);
 }
 
 async function adminView() {

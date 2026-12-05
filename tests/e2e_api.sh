@@ -144,6 +144,36 @@ expect "取消后司机不能出发" "400" "$(code "$D2" POST /orders/$O3/start)
 expect "取消后的报错代码" "order_cancelled" "$(call "$D2" POST /orders/$O3/start | jq -r .code)"
 expect "已送达的订单不能取消" "400" "$(code "$C1" POST /orders/$O1/cancel '{"reason":"x"}')"
 
+# ---------- hub 主动通知各自的 Agent（Webhook） ----------
+if [ -n "${HOOK_BASE:-}" ]; then
+  reg() { local sec; sec=$(call "$1" PUT /webhook "{\"url\":\"$HOOK_BASE/hook/$2\"}" | jq -r .secret); printf %s "$sec" > /tmp/webhook-secrets/$2; }
+  reg "$SA" sales-a; reg "$SB" sales-b; reg "$C2" office2; reg "$D2" li02
+  expect "不是 https 的公网地址会被拒绝（测试环境放开了 http，这里测格式）" "400" "$(code "$SA" PUT /webhook '{"url":"ftp://x"}')"
+  expect "Webhook 测试通知送达" "true" "$(call "$SA" POST /webhook/test | jq -r .ok)"
+  : > /tmp/webhooks.jsonl
+  AGENT=Claude
+  O4=$(call "$SA" POST /orders '{"customer":"Webhook 客户","items":[{"category":"oil","qty":5,"unit":"箱"}]}' | jq -r .id)
+  AGENT=公司Agent
+  call "$C1" POST /orders/$O4/assign '{"driver_name":"司机老李"}' > /dev/null
+  W_ITEM=$(call "$C1" GET /orders/$O4 | jq -r '.items[0].id')
+  call "$C1" POST /orders/$O4/changes "{\"reason\":\"库存不足\",\"items\":[{\"id\":$W_ITEM,\"qty\":4}]}" > /dev/null
+  hooks() { jq -s "[.[] | select(.to==\"$1\" and .body.order_id==$O4 and .event==\"$2\")] | length" /tmp/webhooks.jsonl; }
+  for i in $(seq 1 20); do [ "$(hooks sales-a modified)" -ge 1 ] && [ "$(hooks office2 modified)" -ge 1 ] && break; sleep 1; done
+  expect "Webhook：公司二的 Agent 收到新订单" "1" "$(hooks office2 submitted)"
+  expect "Webhook：销售甲的 Agent 收到派单" "1" "$(hooks sales-a assigned)"
+  expect "Webhook：销售甲的 Agent 收到改单" "1" "$(hooks sales-a modified)"
+  expect "Webhook：公司二的 Agent 收到改单" "1" "$(hooks office2 modified)"
+  expect "Webhook：司机老李的 Agent 收到派单" "1" "$(hooks li02 assigned)"
+  expect "Webhook：司机老李的 Agent 收不到改单（通知规则不变）" "0" "$(hooks li02 modified)"
+  expect "Webhook：销售乙的 Agent 收不到别人订单的任何消息" "0" "$(jq -s "[.[] | select(.to==\"sales-b\" and .body.order_id==$O4)] | length" /tmp/webhooks.jsonl)"
+  expect "Webhook：所有消息签名都正确" "0" "$(jq -s '[.[] | select(.signature_ok != true)] | length' /tmp/webhooks.jsonl)"
+  expect "Webhook：改单通知里带原因" "true" "$(jq -s "[.[] | select(.to==\"sales-a\" and .event==\"modified\")][0].body.summary | contains(\"库存不足\")" /tmp/webhooks.jsonl)"
+  expect "Webhook：登记情况里有上次送达时间" "true" "$(call "$SA" GET /webhook | jq '.last_ok_at != null')"
+  expect "Webhook：删除接收网址" "200" "$(code "$SB" DELETE /webhook)"
+else
+  echo "（没有 HOOK_BASE，跳过 Webhook 测试）"
+fi
+
 # ---------- 管理员：改角色、删账号 ----------
 mk 临时司机 driver temp01 > /dev/null
 TMP=$(call "$BOSS" GET /admin/users | jq -r '.[] | select(.login=="temp01") | .id')

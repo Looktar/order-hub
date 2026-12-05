@@ -29,7 +29,11 @@ jobs:
           cat /tmp/sb.env | grep -E 'API_URL' || true
       - name: 启动接口
         run: |
-          nohup supabase functions serve api --no-verify-jwt > /tmp/fn.log 2>&1 &
+          # 测试用的 Agent 接收端（Webhook）
+          nohup node tests/webhook_receiver.mjs 9922 > /tmp/wr.log 2>&1 &
+          echo "export HOOK_BASE=http://$(hostname -I | awk '{print $1}'):9922" >> /tmp/sb.env
+          echo "ALLOW_HTTP_WEBHOOKS=1" > /tmp/fn.env
+          nohup supabase functions serve api --no-verify-jwt --env-file /tmp/fn.env > /tmp/fn.log 2>&1 &
           . /tmp/sb.env
           for i in $(seq 1 60); do
             curl -sf "$API_URL/functions/v1/api" > /dev/null && break

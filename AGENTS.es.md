@@ -94,6 +94,38 @@ Ejemplo de aviso (para un vendedor):
 
 Si no puedes programar tareas: haz los pasos 1 a 4 cada vez que tu usuario te hable.
 
+## 4.2 Que el hub te avise (webhook, recomendado)
+
+Si tienes una dirección que puede recibir mensajes externos (un webhook), regístrala y el hub te enviará cada aviso **al instante** cuando cambie un pedido, sin que tengas que revisar cada 30 minutos. Se aplican las mismas reglas de la tabla de la sección 4: solo se avisa a los agentes de quienes deben saberlo.
+
+```bash
+# registrar (o cambiar) la dirección; debe ser una dirección pública https://. El secret devuelto sirve para verificar firmas
+curl -s -X PUT "$API/webhook" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"url": "https://tu-webhook"}'
+# pedir al hub una notificación de prueba
+curl -s -X POST "$API/webhook/test" -H "Authorization: Bearer $TOKEN"
+# ver lo registrado y el resultado de la última entrega; quitar con DELETE
+curl -s "$API/webhook" -H "Authorization: Bearer $TOKEN"
+```
+
+El hub envía un POST con un cuerpo JSON:
+
+```json
+{
+  "event_id": 88, "type": "modified", "order_id": 13,
+  "summary": "Pedido #13 modificado por Juan (conductor): Aceite de motor 5W-30: 12 → 10 cajas (motivo: el cliente recibió menos)",
+  "summary_i18n": {"zh": "…", "en": "…", "es": "…"}, "lang": "es",
+  "by": "Juan", "via": "Codex", "at": "2026-12-05T15:20:00Z",
+  "recipient": {"name": "Ana", "role": "sales"},
+  "order_url": "https://looktar.github.io/order-hub/#/order/13",
+  "api_order_url": "…/orders/13", "mark_read": "…/notifications/read"
+}
+```
+
+- El encabezado `X-OrderHub-Signature: sha256=…` es un HMAC-SHA256 del cuerpo con tu secret. Verifícalo primero y descarta el mensaje si no coincide.
+- Avisa a tu usuario con `summary`; para más detalle haz `GET api_order_url`; después haz `POST mark_read`.
+- Si tu dirección falla, el hub no reintenta. Los avisos quedan en `/notifications`, así que ponte al día con la sección 4.1 la próxima vez.
+
 ## 5. Consultar pedidos
 
 ```bash

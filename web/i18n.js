@@ -281,6 +281,17 @@ const D = {
   you: ["你自己", "you", "tú"],
   status: ["状态", "Status", "Estado"],
   active_badge: ["正常", "active", "activa"],
+  // Agent 接收网址
+  webhook_title: ["让 hub 主动通知我的 Agent", "Let the hub notify my agent", "Que el hub avise a mi agente"],
+  webhook_intro: ["填上你的 Agent 接收消息的网址（Webhook）。订单有变化时，hub 会按通知规则马上把消息发到这里，不用等 Agent 来查。不知道网址的话，问你的 Agent：“你有没有可以接收外部消息的 Webhook 网址？”", "Enter the URL where your agent receives messages (webhook). When an order changes, the hub sends the notification there right away, so your agent doesn't have to check. Not sure? Ask your agent: \"Do you have a webhook URL that can receive outside messages?\"", "Escribe la dirección donde tu agente recibe mensajes (webhook). Cuando cambie un pedido, el hub enviará el aviso ahí al instante, sin que tu agente tenga que revisar. ¿No la sabes? Pregúntale a tu agente: \"¿Tienes una dirección webhook para recibir mensajes externos?\""],
+  webhook_url: ["接收网址", "Webhook URL", "Dirección webhook"],
+  save: ["保存", "Save", "Guardar"],
+  send_test: ["发一条测试", "Send a test", "Enviar prueba"],
+  remove: ["删除", "Remove", "Quitar"],
+  webhook_secret: ["签名密钥（给 Agent 用来确认消息确实来自 hub）", "Signing secret (lets your agent verify messages really come from the hub)", "Clave de firma (para que tu agente verifique que el mensaje viene del hub)"],
+  webhook_last_ok: ["上次送达 {t}", "Last delivered {t}", "Última entrega {t}"],
+  webhook_last_error: ["上次失败：{e}", "Last failure: {e}", "Último error: {e}"],
+  webhook_none_yet: ["还没送过", "Nothing sent yet", "Aún no se ha enviado nada"],
   tokens_n: ["{n} 个令牌", "{n} token(s)", "{n} token(s)"],
   quick_assign: ["派给", "Assign to", "Asignar a"],
 
