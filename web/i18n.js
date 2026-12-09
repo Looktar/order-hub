@@ -143,6 +143,7 @@ const D = {
   assign: ["派单", "Assign", "Asignar"],
   choose_driver_first: ["请先选择司机", "Choose a driver first", "Primero elige un conductor"],
   assigned_toast: ["已派单，司机和销售都会收到通知", "Assigned. The driver and sales rep will be notified.", "Asignado. Se avisará al conductor y al vendedor."],
+  assigned_toast_nosales: ["已派单，司机会收到通知", "Assigned. The driver will be notified.", "Asignado. Se avisará al conductor."],
   no_drivers: ["还没有司机账号，请在设置里添加。", "No driver accounts yet. Add them in Settings.", "Aún no hay conductores. Agrégalos en Ajustes."],
   not_found_order: ["订单 #{id} 不存在或你无权查看", "Order #{id} doesn't exist or you can't view it", "El pedido #{id} no existe o no tienes acceso"],
 

@@ -267,7 +267,10 @@ select t.as_user('00000000-0000-0000-0000-00000000a001');
 select t.ok(exists (select 1 from public.orders where customer = '电话客户二'), '销售甲能看到公司替他接的单');
 select t.ok(not exists (select 1 from public.orders where customer = '电话客户'), '销售甲看不到公司直接接的单');
 select t.ok((select public.order_detail(id)->'created_by'->>'name' from public.orders where customer = '电话客户二') = '公司一', '订单详情里显示是谁录的单');
+select t.as_user('00000000-0000-0000-0000-00000000c001');
+select public.assign_driver((select id from public.orders where customer = '电话客户'), '00000000-0000-0000-0000-00000000d001');
 reset role;
+select t.ok((select driver_id = '00000000-0000-0000-0000-00000000d001' and status = 'assigned' from public.orders where customer = '电话客户'), '公司直接接的单派单成功');
 
 -- 多语言
 reset role;

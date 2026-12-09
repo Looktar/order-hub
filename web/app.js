@@ -310,7 +310,7 @@ function companyCard(o) {
   const btn = h("button", { class: "btn primary", type: "button", "data-action": "quick-assign", onclick: async () => {
     if (!sel.value) return toast(t("choose_driver_first"));
     btn.disabled = true;
-    try { await rpc("assign_driver", { p_order: o.id, p_driver: sel.value, p_via: null }); toast(t("assigned_toast")); route(); }
+    try { await rpc("assign_driver", { p_order: o.id, p_driver: sel.value, p_via: null }); toast(t(o.sales ? "assigned_toast" : "assigned_toast_nosales")); route(); }
     catch (e) { toast(errText(e)); btn.disabled = false; }
   } }, t("assign"));
   wrap.append(h("div", { class: "quick-assign" }, sel, btn));
@@ -490,7 +490,7 @@ async function assignBox(d) {
       h("button", { class: "btn primary", type: "button", "data-action": "assign", onclick: async (e) => {
         if (!sel.value) return toast(t("choose_driver_first"));
         const btn = e.currentTarget; btn.disabled = true;
-        try { await rpc("assign_driver", { p_order: d.id, p_driver: sel.value, p_via: null }); toast(t("assigned_toast")); route(); }
+        try { await rpc("assign_driver", { p_order: d.id, p_driver: sel.value, p_via: null }); toast(t(d.sales ? "assigned_toast" : "assigned_toast_nosales")); route(); }
         catch (ex) { toast(errText(ex)); btn.disabled = false; }
       } }, t("assign"))),
     (drivers || []).length ? null : h("p", { class: "small muted", style: "margin:0" }, t("no_drivers")));
