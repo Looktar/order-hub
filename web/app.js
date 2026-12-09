@@ -156,7 +156,7 @@ function shell(...content) {
     h("a", { href: "#/", class: "brand", "aria-label": t("home") }, icon(I.logo, 26), h("span", { class: "t" }, t("app_name"))),
     h("span", { class: "who" }, `${me.name} · ${roleLabel(me.role)}`),
     h("span", { class: "grow" }),
-    me.role === "sales" ? h("a", { href: "#/new", class: "btn primary", "aria-label": t("new_order") }, icon(I.plus, 16), h("span", { class: "t" }, t("new_order"))) : null,
+    me.role === "sales" || me.role === "company" ? h("a", { href: "#/new", class: "btn primary", "aria-label": t("new_order") }, icon(I.plus, 16), h("span", { class: "t" }, t("new_order"))) : null,
     bell,
     isAdmin() ? h("a", { href: "#/admin", class: "iconbtn", "aria-label": t("accounts") }, icon(I.people)) : null,
     h("a", { href: "#/settings", class: "iconbtn", "aria-label": t("settings") }, icon(I.gear)),
@@ -229,7 +229,7 @@ function orderCard(o) {
     h("div", { class: "row", style: "gap:6px" }, me.role !== "company" ? statusChip(o) : null, flagChips(o)),
     h("div", { class: "items" }, items.slice(0, 3).map((x) => h("div", {}, x)), items.length > 3 ? h("div", { class: "muted" }, t("more_items", { n: items.length })) : null),
     h("div", { class: "tiny muted" },
-      me.role === "company" ? t("sales_is", { name: o.sales?.name || "" }) : null,
+      me.role === "company" || me.role === "admin" ? (o.sales ? t("sales_is", { name: o.sales.name }) : t("company_direct")) : null,
       o.driver ? `${me.role === "company" ? " · " : ""}${t("driver_is", { name: o.driver.name })}` : null,
       o.due_date ? ` · ${t("due_on", { d: o.due_date })}` : null),
     stageLine(o),
@@ -293,6 +293,9 @@ async function boardView(orders) {
   }));
   shell(h("div", { class: "page" },
     me.role === "admin" ? h("div", { class: "info", style: "margin-bottom:16px" }, t("admin_view_only")) : null,
+    me.role === "company" ? h("div", { class: "row", style: "margin-bottom:16px" },
+      h("a", { href: "#/new", class: "btn primary", "data-action": "company-new-order" }, icon(I.plus, 16), t("new_order")),
+      h("span", { class: "small muted" }, t("phone_order_hint"))) : null,
     h("div", { class: "layout" }, filters, board)));
 }
 
@@ -336,8 +339,15 @@ function itemEditor(rows) {
   return box;
 }
 
-function newOrderView() {
-  if (me.role !== "sales") { location.hash = "#/"; return; }
+async function newOrderView() {
+  if (me.role !== "sales" && me.role !== "company") { location.hash = "#/"; return; }
+  const isCompany = me.role === "company";
+  let salesSel = null;
+  if (isCompany) {
+    const { data: reps } = await sb.from("profiles").select("id,name").eq("role", "sales").eq("active", true).order("name");
+    salesSel = h("select", { class: "i", id: "salesrep" }, h("option", { value: "" }, t("sales_owner_none")),
+      (reps || []).map((r) => h("option", { value: r.id }, r.name)));
+  }
   const files = [];
   const rows = [{ category: "oil", spec: "", qty: "", unit: defaultUnit("oil") }];
   const thumbs = h("div", { class: "photos" });
@@ -352,7 +362,8 @@ function newOrderView() {
     note: h("textarea", { class: "i" }),
   };
   const err = h("div", { class: "err", role: "alert", hidden: true });
-  const btn = h("button", { class: "btn primary big", type: "submit" }, t("send_to_company"));
+  const btnText = isCompany ? t("save_order") : t("send_to_company");
+  const btn = h("button", { class: "btn primary big", type: "submit" }, btnText);
   const form = h("form", { class: "narrow stack", novalidate: true, onsubmit: async (e) => {
     e.preventDefault(); err.hidden = true;
     const items = rows.filter((r) => r.qty !== "" && Number(r.qty) > 0).map((r) => ({ ...r, qty: Number(r.qty) }));
@@ -362,20 +373,24 @@ function newOrderView() {
     try {
       const id = await rpc("submit_order", { p: {
         customer: f.customer.value.trim(), address: f.address.value.trim(), contact: f.contact.value.trim(),
-        due_date: f.due.value || null, note: f.note.value.trim(), items }, p_via: null });
+        due_date: f.due.value || null, note: f.note.value.trim(), items, sales_id: salesSel?.value || null }, p_via: null });
       for (const file of files) await uploadPhoto(id, "order", file);
-      toast(t("order_sent", { id }));
+      toast(isCompany ? t("order_saved", { id }) : t("order_sent", { id }));
       location.hash = `#/order/${id}`;
-    } catch (ex) { err.textContent = errText(ex); err.hidden = false; btn.disabled = false; btn.textContent = t("send_to_company"); }
+    } catch (ex) { err.textContent = errText(ex); err.hidden = false; btn.disabled = false; btn.textContent = btnText; }
   } },
     backLink(),
     h("h1", { style: "font-size:20px" }, t("new_order")),
-    h("section", { class: "stack" }, h("h2", { class: "small muted" }, t("step_photos")), thumbs),
-    h("section", { class: "stack" }, h("h2", { class: "small muted" }, t("step_items")), itemEditor(rows)),
-    h("section", { class: "card" }, h("h2", { class: "small muted" }, t("step_delivery")),
+    isCompany ? h("p", { class: "small muted", style: "margin:0" }, t("phone_order_hint")) : null,
+    // 销售在手机上先拍照；公司多半在电脑上录入，照片放最后、可选
+    isCompany ? null : h("section", { class: "stack" }, h("h2", { class: "small muted" }, t("step_photos")), thumbs),
+    h("section", { class: "stack" }, h("h2", { class: "small muted" }, isCompany ? t("step_items_c") : t("step_items")), itemEditor(rows)),
+    h("section", { class: "card" }, h("h2", { class: "small muted" }, isCompany ? t("step_delivery_c") : t("step_delivery")),
+      isCompany ? h("label", { class: "f", for: "salesrep" }, t("sales_owner"), salesSel, h("span", { class: "tiny" }, t("sales_owner_hint"))) : null,
       h("label", { class: "f" }, t("customer_req"), f.customer), h("label", { class: "f" }, t("address"), f.address),
       h("div", { class: "grid2" }, h("label", { class: "f" }, t("contact"), f.contact), h("label", { class: "f" }, t("due_date"), f.due)),
       h("label", { class: "f" }, t("note"), f.note)),
+    isCompany ? h("section", { class: "stack" }, h("h2", { class: "small muted" }, t("step_photos_c")), thumbs) : null,
     err,
     h("div", { class: "dock" }, btn),
   );
@@ -430,7 +445,8 @@ function infoCard(d) {
   return h("section", { class: "card" }, h("h2", {}, t("delivery_info")), h("dl", { class: "kv" },
     h("dt", {}, t("address")), h("dd", {}, d.address || "—"), h("dt", {}, t("contact")), h("dd", {}, d.contact || "—"),
     h("dt", {}, t("due_date")), h("dd", {}, d.due_date || "—"), h("dt", {}, t("note")), h("dd", {}, d.note || "—"),
-    h("dt", {}, t("sales")), h("dd", {}, d.sales?.name || "—"), h("dt", {}, t("driver")), h("dd", {}, d.driver?.name || t("not_assigned")),
+    h("dt", {}, t("sales")), h("dd", {}, d.sales?.name || t("company_direct")),
+    d.created_by && d.created_by.id !== d.sales?.id ? [h("dt", {}, t("entered_by")), h("dd", {}, d.created_by.name)] : null, h("dt", {}, t("driver")), h("dd", {}, d.driver?.name || t("not_assigned")),
     h("dt", {}, t("ts_created")), h("dd", {}, timeEl(d.created_at, fmtFull(d.created_at))),
     h("dt", {}, t("ts_updated")), h("dd", {}, timeEl(d.updated_at, fmtFull(d.updated_at)))));
 }
@@ -830,7 +846,7 @@ async function route() {
   const hash = location.hash || "#/";
   try {
     let m;
-    if (hash === "#/new") newOrderView();
+    if (hash === "#/new") await newOrderView();
     else if ((m = hash.match(/^#\/order\/(\d+)\/edit$/))) await editView(Number(m[1]));
     else if ((m = hash.match(/^#\/order\/(\d+)\/cancel$/))) await cancelView(Number(m[1]));
     else if ((m = hash.match(/^#\/order\/(\d+)$/))) await orderView(Number(m[1]));

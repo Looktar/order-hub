@@ -95,7 +95,9 @@ export const MESSAGES: Record<string, Msg> = {
 
   // 数据库报错（hint 代码）
   not_logged_in: m("未登录或账号已停用", "Not signed in, or the account is disabled", "No has iniciado sesión o la cuenta está desactivada"),
-  sales_only_submit: m("只有销售可以提交订单", "Only sales reps can submit orders", "Solo los vendedores pueden enviar pedidos"),
+  sales_only_submit: m("只有销售和公司可以新建订单", "Only sales reps and the company can create orders", "Solo los vendedores y la empresa pueden crear pedidos"),
+  sales_not_found: m("找不到这位销售", "Sales rep not found", "No se encontró al vendedor"),
+  sales_ambiguous: m("找不到唯一一位叫\"{name}\"的销售，请用 sales_id", "No unique sales rep named \"{name}\". Use sales_id.", "No hay un único vendedor llamado \"{name}\". Usa sales_id."),
   customer_required: m("请填写客户名称", "Customer name is required", "El nombre del cliente es obligatorio"),
   need_items: m("订单至少要有一项货品", "An order needs at least one item", "El pedido necesita al menos un artículo"),
   qty_negative: m("数量不能小于 0", "Quantity cannot be negative", "La cantidad no puede ser negativa"),

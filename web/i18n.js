@@ -292,6 +292,18 @@ const D = {
   webhook_last_ok: ["上次送达 {t}", "Last delivered {t}", "Última entrega {t}"],
   webhook_last_error: ["上次失败：{e}", "Last failure: {e}", "Último error: {e}"],
   webhook_none_yet: ["还没送过", "Nothing sent yet", "Aún no se ha enviado nada"],
+  // 公司下单
+  company_direct: ["公司直接接单", "Taken by the company", "Recibido por la empresa"],
+  sales_owner: ["所属销售", "Sales rep", "Vendedor"],
+  sales_owner_none: ["不选（公司直接接单）", "None (taken by the company)", "Ninguno (lo recibe la empresa)"],
+  sales_owner_hint: ["选了销售，那位销售就能看到这张单，并收到后续的通知。", "If you pick a sales rep, they can see this order and get its notifications.", "Si eliges un vendedor, podrá ver este pedido y recibir sus avisos."],
+  phone_order_hint: ["客户打电话来下单时用这里录入。提交后可以直接派给司机。", "Use this when a customer calls in an order. You can assign a driver right after.", "Úsalo cuando un cliente llame para pedir. Después puedes asignar un conductor."],
+  step_items_c: ["1 · 货品", "1 · Items", "1 · Artículos"],
+  step_delivery_c: ["2 · 送货信息", "2 · Delivery details", "2 · Datos de entrega"],
+  step_photos_c: ["3 · 订单照片（可选）", "3 · Order photos (optional)", "3 · Fotos del pedido (opcional)"],
+  save_order: ["保存订单", "Save order", "Guardar pedido"],
+  order_saved: ["订单 #{id} 已保存", "Order #{id} saved", "Pedido #{id} guardado"],
+  entered_by: ["录单人", "Entered by", "Registrado por"],
   tokens_n: ["{n} 个令牌", "{n} token(s)", "{n} token(s)"],
   quick_assign: ["派给", "Assign to", "Asignar a"],
 
@@ -326,7 +338,8 @@ export function locale() { return { zh: "zh-CN", en: "en-CA", es: "es" }[current
 // 数据库报错代码 → 当前语言。没有对应的就显示原来的说明。
 const E = {
   not_logged_in: ["未登录或账号已停用", "Not signed in, or the account is disabled", "No has iniciado sesión o la cuenta está desactivada"],
-  sales_only_submit: ["只有销售可以提交订单", "Only sales reps can submit orders", "Solo los vendedores pueden enviar pedidos"],
+  sales_only_submit: ["只有销售和公司可以新建订单", "Only sales reps and the company can create orders", "Solo los vendedores y la empresa pueden crear pedidos"],
+  sales_not_found: ["找不到这位销售", "Sales rep not found", "No se encontró al vendedor"],
   customer_required: ["请填写客户名称", "Customer name is required", "El nombre del cliente es obligatorio"],
   need_items: ["订单至少要有一项货品", "An order needs at least one item", "El pedido necesita al menos un artículo"],
   qty_negative: ["数量不能小于 0", "Quantity cannot be negative", "La cantidad no puede ser negativa"],

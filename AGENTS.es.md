@@ -185,6 +185,11 @@ curl -s "$API/drivers" -H "Authorization: Bearer $TOKEN"
 # asignar: usa driver_id, o driver_name si el nombre es único
 curl -s -X POST "$API/orders/13/assign" -H "Authorization: Bearer $TOKEN" -H "X-Agent-Name: Codex" \
   -H "Content-Type: application/json" -d '{"driver_name": "Juan"}'
+# un cliente llamó para pedir: la empresa también puede crear pedidos (mismo formato que la sección 6).
+# Usa sales_id o sales_name para asignarlo a un vendedor; si no pones ninguno, lo recibe la empresa
+curl -s "$API/sales" -H "Authorization: Bearer $TOKEN"
+curl -s -X POST "$API/orders" -H "Authorization: Bearer $TOKEN" -H "X-Agent-Name: Codex" \
+  -H "Content-Type: application/json" -d '{"customer": "Taller Mecánico Sol", "sales_name": "Ana", "items": [{"category": "oil", "spec": "5W-30", "qty": 6, "unit": "cajas"}]}'
 # modificar un pedido (motivo obligatorio): ver la sección 9
 # cancelar un pedido (motivo obligatorio; los entregados no se pueden cancelar)
 curl -s -X POST "$API/orders/13/cancel" -H "Authorization: Bearer $TOKEN" \

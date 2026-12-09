@@ -217,6 +217,13 @@ async function route(req: Request, setLang: (l: Lang) => void): Promise<Response
 
   if (path === "/orders" && m === "POST") {
     const b = await body(req);
+    // 公司代客户下单时，可以用 sales_name 指定归属销售
+    if (!b.sales_id && b.sales_name) {
+      const found = await asUser(c, (tx) =>
+        tx`select id from public.profiles where role = 'sales' and active and deleted_at is null and name = ${b.sales_name as string}`);
+      if (found.length !== 1) throw new HttpError(400, "sales_ambiguous", { name: b.sales_name });
+      b.sales_id = found[0].id;
+    }
     const [{ id }] = await asUser(c, (tx) => tx`select public.submit_order(${tx.json(b as never)}, ${c.via}) as id`);
     return json({ id, message: t(L, "submitted", { id }) }, 201);
   }
@@ -300,6 +307,12 @@ async function route(req: Request, setLang: (l: Lang) => void): Promise<Response
     const { data, error } = await admin.storage.from("photos").createSignedUrl(rows[0].path, 600);
     if (error) throw new HttpError(500, "photo_save_failed");
     return json({ url: data.signedUrl, expires_in: 600 });
+  }
+
+  if (path === "/sales" && m === "GET") {
+    const rows = await asUser(c, (tx) =>
+      tx`select id, name from public.profiles where role = 'sales' and active and deleted_at is null order by name`);
+    return json(rows);
   }
 
   if (path === "/drivers" && m === "GET") {

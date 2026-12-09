@@ -242,6 +242,30 @@ await step("看板和筛选", async () => {
   await shot(page, "筛选-今天要送");
   await page.click(".filters button:has-text('全部订单')");
 }, page);
+await step("公司在电脑上录电话订单", async () => {
+  await page.goto(WEB + "#/");
+  await page.waitForSelector(".board");
+  ok("看板上方有“新建订单”按钮", (await page.locator("a[data-action=company-new-order]").count()) === 1);
+  await page.click("a[data-action=company-new-order]");
+  await page.waitForSelector("h1:has-text('新建订单')");
+  ok("公司下单页有“所属销售”选项", (await page.locator("#salesrep").count()) === 1);
+  ok("公司下单页照片放在最后、可选", /订单照片（可选）/.test(await text(page)));
+  await page.locator("input[placeholder*='5W-30']").first().fill("0W-20");
+  await page.locator("input[type=number]").first().fill("8");
+  await page.selectOption("#salesrep", { label: "销售甲" });
+  await page.getByLabel("客户 *").fill("电话订单汽修");
+  await page.getByLabel("送货地址").fill("7 Phone Rd, Markham");
+  await shot(page, "公司录电话订单");
+  await page.click("button:has-text('保存订单')");
+  await page.waitForURL(/#\/order\/\d+$/, { timeout: 20000 });
+  await page.waitForSelector("text=货品清单");
+  const body = await text(page);
+  ok("保存后进入订单详情，可以直接派单", (await page.locator("#drv").count()) === 1);
+  ok("详情里显示所属销售和录单人", /销售甲/.test(body) && /录单人/.test(body));
+  await shot(page, "电话订单详情");
+  await page.goto(WEB + "#/");
+  await page.waitForSelector(".board");
+}, page);
 await step("派单与改派", async () => {
   await page.click(`a[href='#/order/${newOrder}']`);
   await page.waitForSelector("text=派给司机");
@@ -458,6 +482,7 @@ await step("看通知和最终结果", async () => {
   ok("收到送货问题通知", /送货有问题/.test(body));
   ok("收到已送达通知", /已送达/.test(body));
   ok("收到取消通知", /已被公司[\s\S]*取消/.test(body));
+  ok("收到公司替自己接的电话订单通知", /电话订单汽修/.test(body));
   ok("没有收到“已改派”这种司机才需要的通知", !/改派给其他司机/.test(body));
   await shot(page, "通知");
   await page.goto(WEB + `#/order/${newOrder}`);

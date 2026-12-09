@@ -183,6 +183,10 @@ curl -s "$API/drivers" -H "Authorization: Bearer $TOKEN"
 # 派单：用 driver_id，名字唯一时也可以用 driver_name
 curl -s -X POST "$API/orders/13/assign" -H "Authorization: Bearer $TOKEN" -H "X-Agent-Name: Codex" \
   -H "Content-Type: application/json" -d '{"driver_name": "老王"}'
+# 客户打电话来下单：公司也能新建订单（格式同第 6 节）。可以用 sales_id 或 sales_name 指定归属销售，不指定就是公司直接接单
+curl -s "$API/sales" -H "Authorization: Bearer $TOKEN"
+curl -s -X POST "$API/orders" -H "Authorization: Bearer $TOKEN" -H "X-Agent-Name: Codex" \
+  -H "Content-Type: application/json" -d '{"customer": "某某汽修", "sales_name": "销售甲", "items": [{"category": "oil", "spec": "5W-30", "qty": 6, "unit": "箱"}]}'
 # 修改订单（必须写原因），写法见第 9 节
 # 取消订单（必须写原因；已送达的不能取消）
 curl -s -X POST "$API/orders/13/cancel" -H "Authorization: Bearer $TOKEN" \

@@ -144,6 +144,21 @@ expect "取消后司机不能出发" "400" "$(code "$D2" POST /orders/$O3/start)
 expect "取消后的报错代码" "order_cancelled" "$(call "$D2" POST /orders/$O3/start | jq -r .code)"
 expect "已送达的订单不能取消" "400" "$(code "$C1" POST /orders/$O1/cancel '{"reason":"x"}')"
 
+# ---------- 公司接电话下单 ----------
+AGENT=公司Agent
+for t in "$SA" "$C2"; do call "$t" POST /notifications/read '{}' > /dev/null; done
+P1=$(call "$C1" POST /orders '{"customer":"电话客户甲","sales_name":"销售甲","items":[{"category":"oil","qty":6,"unit":"箱"}]}' | jq -r .id)
+P2=$(call "$C1" POST /orders '{"customer":"电话客户乙","items":[{"category":"tire","qty":4,"unit":"条"}]}' | jq -r .id)
+expect "公司能替销售下单" "销售甲" "$(call "$C1" GET /orders/$P1 | jq -r .sales.name)"
+expect "订单记下录单人" "老板" "$(call "$C1" GET /orders/$P1 | jq -r .created_by.name)"
+expect "公司直接接的单没有归属销售" "null" "$(call "$C1" GET /orders/$P2 | jq -r .sales)"
+expect "归属销售收到新订单通知" "1" "$(call "$SA" GET /notifications | jq "[.[] | select(.type==\"submitted\" and .order_id==$P1)] | length")"
+expect "公司直接接的单不通知销售" "0" "$(call "$SA" GET /notifications | jq "[.[] | select(.order_id==$P2)] | length")"
+expect "其他公司账号收到两张新单" "2" "$(call "$C2" GET /notifications | jq "[.[] | select(.type==\"submitted\" and (.order_id==$P1 or .order_id==$P2))] | length")"
+expect "销售名字不对时提示" "400" "$(code "$C1" POST /orders '{"customer":"x","sales_name":"不存在","items":[{"category":"oil","qty":1}]}')"
+expect "司机不能下单" "403" "$(code "$D2" POST /orders '{"customer":"x","items":[{"category":"oil","qty":1}]}')"
+expect "销售名单接口" "true" "$(call "$C1" GET /sales | jq 'map(.name) | index("销售甲") != null')"
+
 # ---------- hub 主动通知各自的 Agent（Webhook） ----------
 if [ -n "${HOOK_BASE:-}" ]; then
   reg() { local sec; sec=$(call "$1" PUT /webhook "{\"url\":\"$HOOK_BASE/hook/$2\"}" | jq -r .secret); printf %s "$sec" > /tmp/webhook-secrets/$2; }

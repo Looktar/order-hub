@@ -73,7 +73,7 @@ select t.fails($$select public.assign_driver(1, '00000000-0000-0000-0000-0000000
 select t.as_user('00000000-0000-0000-0000-00000000c001');
 select t.ok((select count(*) from public.orders) = 2, '公司看到全部订单');
 select t.ok((select count(*) from public.my_notifications() where type = 'submitted') = 2, '公司收到两张新订单通知');
-select t.fails($$select public.submit_order('{"customer":"x","items":[{"category":"oil","qty":1}]}')$$, '公司不能以销售身份提交订单');
+
 
 select public.assign_driver(1, '00000000-0000-0000-0000-00000000d001', '公司Agent');
 select public.assign_driver(2, '00000000-0000-0000-0000-00000000d002');
@@ -243,6 +243,31 @@ reset role;
 select t.ok(app.user_has_history('00000000-0000-0000-0000-00000000a001'), '销售甲有订单记录');
 select t.ok(not app.user_has_history('00000000-0000-0000-0000-0000000000a9'), '新管理员没有订单记录');
 select t.ok((app.role_i18n('admin')->>'es') = 'administrador', '管理员角色有三语名称');
+
+-- 公司电话下单
+set role authenticated;
+select t.as_user('00000000-0000-0000-0000-00000000d001');
+select t.fails($$select public.submit_order('{"customer":"x","items":[{"category":"oil","qty":1}]}')$$, '司机不能下单');
+select t.as_user('00000000-0000-0000-0000-00000000c001');
+reset role; update public.event_recipients set read_at = now(); set role authenticated;
+select t.as_user('00000000-0000-0000-0000-00000000c001');
+select t.ok(public.submit_order('{"customer":"电话客户","items":[{"category":"oil","qty":3,"unit":"箱"}]}', '本人') > 0, '公司能直接接单（不归任何销售）');
+select t.ok(public.submit_order('{"customer":"电话客户二","sales_id":"00000000-0000-0000-0000-00000000a001","items":[{"category":"tire","qty":4,"unit":"条"}]}') > 0, '公司能替销售甲接单');
+select t.fails($$select public.submit_order('{"customer":"x","sales_id":"00000000-0000-0000-0000-00000000d001","items":[{"category":"oil","qty":1}]}')$$, '归属人必须是销售');
+reset role;
+select t.ok((select sales_id is null and created_by = '00000000-0000-0000-0000-00000000c001' from public.orders where customer = '电话客户'), '公司直接接的单没有归属销售，记下了是谁录的');
+select t.ok((select array_agg(p.name order by p.name) from public.event_recipients r join public.events e on e.id = r.event_id
+               join public.profiles p on p.id = r.user_id join public.orders o on o.id = e.order_id
+              where o.customer = '电话客户' and e.type = 'submitted') = array['公司二'], '公司直接接单：只通知其他公司账号');
+select t.ok((select array_agg(p.name order by p.name) from public.event_recipients r join public.events e on e.id = r.event_id
+               join public.profiles p on p.id = r.user_id join public.orders o on o.id = e.order_id
+              where o.customer = '电话客户二' and e.type = 'submitted') = array['公司二', '销售甲'], '替销售甲接单：通知其他公司账号和销售甲');
+set role authenticated;
+select t.as_user('00000000-0000-0000-0000-00000000a001');
+select t.ok(exists (select 1 from public.orders where customer = '电话客户二'), '销售甲能看到公司替他接的单');
+select t.ok(not exists (select 1 from public.orders where customer = '电话客户'), '销售甲看不到公司直接接的单');
+select t.ok((select public.order_detail(id)->'created_by'->>'name' from public.orders where customer = '电话客户二') = '公司一', '订单详情里显示是谁录的单');
+reset role;
 
 -- 多语言
 reset role;
