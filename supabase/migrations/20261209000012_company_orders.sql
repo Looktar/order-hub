@@ -4,7 +4,12 @@
 
 alter table public.orders alter column sales_id drop not null;
 alter table public.orders add column created_by uuid references public.profiles (id);
+-- 补历史数据：已取消的订单有保护触发器，补数据时暂时关掉
+alter table public.orders disable trigger orders_block_cancelled;
+alter table public.orders disable trigger orders_stamp;
 update public.orders set created_by = sales_id where created_by is null;
+alter table public.orders enable trigger orders_block_cancelled;
+alter table public.orders enable trigger orders_stamp;
 
 create or replace function public.submit_order(p jsonb, p_via text default null) returns bigint
 language plpgsql security definer set search_path = public as $$
