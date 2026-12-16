@@ -159,6 +159,32 @@ expect "销售名字不对时提示" "400" "$(code "$C1" POST /orders '{"custome
 expect "司机不能下单" "403" "$(code "$D2" POST /orders '{"customer":"x","items":[{"category":"oil","qty":1}]}')"
 expect "销售名单接口" "true" "$(call "$C1" GET /sales | jq 'map(.name) | index("销售甲") != null')"
 
+# ---------- 留言板 ----------
+for t in "$SA" "$SB" "$C2" "$D1"; do call "$t" POST /notifications/read '{}' > /dev/null; done
+AGENT=公司Agent
+expect "公司发公告" "201" "$(code "$C1" POST /announcements '{"body":"25、26 日放假不送货"}')"
+expect "销售不能发公告" "403" "$(code "$SA" POST /announcements '{"body":"x"}')"
+AGENT=Claude
+expect "销售甲给公司留言" "201" "$(code "$SA" POST /messages '{"body":"Dixie 明天上午 10 点前要到"}')"
+expect "空留言不行" "400" "$(code "$SA" POST /messages '{"body":"  "}')"
+AGENT=Codex
+expect "司机老王给公司留言" "201" "$(code "$D1" POST /messages '{"body":"Woodbine 那家下午 3 点关门"}')"
+AGENT=公司Agent2
+expect "公司二按名字回复销售甲" "201" "$(code "$C2" POST /messages '{"to_name":"销售甲","body":"好的，排第一站"}')"
+expect "公司回复要写给谁" "400" "$(code "$C2" POST /messages '{"body":"没写给谁"}')"
+expect "销售甲看到公告" "1" "$(call "$SA" GET /messages | jq '.announcements | length')"
+expect "销售甲看到自己和公司的两条留言" "2" "$(call "$SA" GET /messages | jq '.messages | length')"
+expect "销售乙看不到销售甲的留言" "0" "$(call "$SB" GET /messages | jq '.messages | length')"
+expect "司机老王看不到销售甲的留言" "1" "$(call "$D1" GET /messages | jq '.messages | length')"
+expect "公司看到每个人的对话" "true" "$(call "$C1" GET /messages | jq '[.threads[] | select(.name=="销售甲" or .name=="司机老王") | select(.last_body != null)] | length == 2')"
+expect "公司按名字看销售甲的对话" "2" "$(call "$C1" GET "/messages?name=销售甲" | jq '.messages | length')"
+expect "留言记下是通过哪个 Agent" "Claude" "$(call "$C1" GET "/messages?name=销售甲" | jq -r '.messages[0].via')"
+expect "销售甲的通知里有公告和公司回复" "2" "$(call "$SA" GET /notifications | jq '[.[] | select(.message_id != null)] | length')"
+expect "销售乙只收到公告通知" "1" "$(call "$SB" GET /notifications | jq '[.[] | select(.message_id != null)] | length')"
+expect "公司二收到销售甲和司机的留言通知" "2" "$(call "$C2" GET /notifications | jq '[.[] | select(.type == "message")] | length')"
+expect "公司二收到公告通知" "1" "$(call "$C2" GET /notifications | jq '[.[] | select(.type == "announcement")] | length')"
+expect "留言标为已读" "2" "$(call "$SA" POST /messages/read '{}' | jq .marked)"
+
 # ---------- hub 主动通知各自的 Agent（Webhook） ----------
 if [ -n "${HOOK_BASE:-}" ]; then
   reg() { local sec; sec=$(call "$1" PUT /webhook "{\"url\":\"$HOOK_BASE/hook/$2\"}" | jq -r .secret); printf %s "$sec" > /tmp/webhook-secrets/$2; }
@@ -184,6 +210,14 @@ if [ -n "${HOOK_BASE:-}" ]; then
   expect "Webhook：所有消息签名都正确" "0" "$(jq -s '[.[] | select(.signature_ok != true)] | length' /tmp/webhooks.jsonl)"
   expect "Webhook：改单通知里带原因" "true" "$(jq -s "[.[] | select(.to==\"sales-a\" and .event==\"modified\")][0].body.summary | contains(\"库存不足\")" /tmp/webhooks.jsonl)"
   expect "Webhook：登记情况里有上次送达时间" "true" "$(call "$SA" GET /webhook | jq '.last_ok_at != null')"
+  AGENT=公司Agent
+  call "$C1" POST /announcements '{"body":"Webhook 公告测试"}' > /dev/null
+  call "$C1" POST /messages '{"to_name":"销售甲","body":"Webhook 私信测试"}' > /dev/null
+  mhooks() { jq -s "[.[] | select(.to==\"$1\" and .event==\"$2\" and .body.message_id != null)] | length" /tmp/webhooks.jsonl; }
+  for i in $(seq 1 20); do [ "$(mhooks sales-a message)" -ge 1 ] && [ "$(mhooks li02 announcement)" -ge 1 ] && break; sleep 1; done
+  expect "Webhook：公告推给所有人的 Agent" "true" "$([ "$(mhooks sales-a announcement)" -ge 1 ] && [ "$(mhooks sales-b announcement)" -ge 1 ] && [ "$(mhooks li02 announcement)" -ge 1 ] && echo true)"
+  expect "Webhook：公司的回复只推给销售甲" "1" "$(jq -s '[.[] | select(.event=="message" and .body.message_id != null and (.body.summary | contains("Webhook 私信测试")))] | length' /tmp/webhooks.jsonl)"
+  expect "Webhook：留言通知带留言地址" "true" "$(jq -s '[.[] | select(.to=="sales-a" and .event=="message")][0].body.api_messages_url | endswith("/messages")' /tmp/webhooks.jsonl)"
   expect "Webhook：删除接收网址" "200" "$(code "$SB" DELETE /webhook)"
 else
   echo "（没有 HOOK_BASE，跳过 Webhook 测试）"

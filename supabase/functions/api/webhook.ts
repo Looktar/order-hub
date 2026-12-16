@@ -54,7 +54,7 @@ export async function postWebhook(sql: postgres.Sql, w: { user_id: string; url: 
 export async function dispatchWebhooks(sql: postgres.Sql, eventIds: number[], functionsUrl: string) {
   if (!eventIds.length) return { sent: 0, total: 0 };
   const rows = await sql`
-    select e.id as event_id, e.order_id, e.type, e.summary, e.summary_i18n, e.via, e.created_at,
+    select e.id as event_id, e.order_id, e.message_id, e.type, e.summary, e.summary_i18n, e.via, e.created_at,
            p.lang, p.name, p.role, w.user_id, w.url, w.secret, a.name as actor_name
       from public.event_recipients r
       join public.events e on e.id = r.event_id
@@ -76,8 +76,14 @@ export async function dispatchWebhooks(sql: postgres.Sql, eventIds: number[], fu
       by: r.actor_name, via: r.via,
       at: r.created_at,
       recipient: { name: r.name, role: r.role },
-      order_url: `${SITE}#/order/${r.order_id}`,
-      api_order_url: `${functionsUrl}/orders/${r.order_id}`,
+      ...(r.order_id ? {
+        order_url: `${SITE}#/order/${r.order_id}`,
+        api_order_url: `${functionsUrl}/orders/${r.order_id}`,
+      } : {
+        message_id: r.message_id,
+        messages_url: `${SITE}#/messages`,
+        api_messages_url: `${functionsUrl}/messages`,
+      }),
       mark_read: `${functionsUrl}/notifications/read`,
     });
     if (res.ok) sent++;

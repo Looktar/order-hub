@@ -321,6 +321,63 @@ async function route(req: Request, setLang: (l: Lang) => void): Promise<Response
     return json(rows);
   }
 
+  // 留言板：公告所有人可见；销售、司机和公司之间一对一留言
+  const MSG_COLS = (tx: postgres.TransactionSql) => tx`
+    select m.id, m.kind, m.body, m.via, m.created_at, m.thread_user,
+           jsonb_build_object('id', a.id, 'name', a.name, 'role', a.role) as author
+      from public.messages m join public.profiles a on a.id = m.author_id`;
+  if (path === "/announcements" && m === "GET") {
+    const rows = await asUser(c, (tx) => tx`${MSG_COLS(tx)} where m.kind = 'announcement' order by m.created_at desc limit 50`);
+    return json(rows);
+  }
+  if (path === "/announcements" && m === "POST") {
+    const b = await body(req);
+    const [{ id }] = await asUser(c, (tx) => tx`select public.post_message(${String(b.body ?? b.text ?? "")}, null, true, ${c.via}) as id`);
+    return json({ id }, 201);
+  }
+  if (path === "/messages" && m === "GET") {
+    const me = await profileOf(c);
+    if (me.role === "company" || me.role === "admin") {
+      let uid = url.searchParams.get("user");
+      const name = url.searchParams.get("name");
+      if (!uid && name) {
+        const found = await asUser(c, (tx) =>
+          tx`select id from public.profiles where role in ('sales', 'driver') and active and deleted_at is null and name = ${name}`);
+        if (found.length !== 1) throw new HttpError(400, "message_to_ambiguous", { name });
+        uid = found[0].id;
+      }
+      if (!uid) {
+        const threads = await asUser(c, (tx) => tx`select * from public.message_threads()`);
+        return json({ threads });
+      }
+      const rows = await asUser(c, (tx) => tx`${MSG_COLS(tx)} where m.thread_user = ${uid} order by m.created_at limit 200`);
+      return json({ user_id: uid, messages: rows });
+    }
+    const [ann, rows] = await asUser(c, async (tx) => [
+      await tx`${MSG_COLS(tx)} where m.kind = 'announcement' order by m.created_at desc limit 20`,
+      await tx`${MSG_COLS(tx)} where m.thread_user = ${c.userId} order by m.created_at limit 200`,
+    ]);
+    return json({ announcements: ann, messages: rows });
+  }
+  if (path === "/messages" && m === "POST") {
+    const b = await body(req);
+    let to = (b.to ?? b.user_id ?? null) as string | null;
+    if (!to && b.to_name) {
+      const found = await asUser(c, (tx) =>
+        tx`select id from public.profiles where role in ('sales', 'driver') and active and deleted_at is null and name = ${b.to_name as string}`);
+      if (found.length !== 1) throw new HttpError(400, "message_to_ambiguous", { name: b.to_name });
+      to = found[0].id;
+    }
+    const [{ id }] = await asUser(c, (tx) => tx`select public.post_message(${String(b.body ?? b.text ?? "")}, ${to}, false, ${c.via}) as id`);
+    return json({ id }, 201);
+  }
+  if (path === "/messages/read" && m === "POST") {
+    const b = await body(req);
+    const [{ n }] = await asUser(c, (tx) =>
+      tx`select public.mark_messages_read(${(b.user ?? null) as string | null}, ${b.announcements === true}) as n`);
+    return json({ marked: n });
+  }
+
   // 通知
   if (path === "/notifications" && m === "GET") {
     const all = url.searchParams.get("all") === "1";

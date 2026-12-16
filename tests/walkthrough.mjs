@@ -456,6 +456,30 @@ await step("取消订单", async () => {
   ok("“已取消的”筛选里能看到", /要取消的汽修/.test(await page.locator(".board").innerText()));
   await shot(page, "筛选-已取消");
 }, page);
+await step("留言板：公司发公告、回复销售", async () => {
+  await page.goto(WEB + "#/");
+  await page.waitForSelector("[data-section=announcement-bar]");
+  ok("看板上方有公告条和发公告按钮", (await page.locator("[data-section=announcement-bar] a:has-text('发公告')").count()) === 1);
+  ok("顶栏有留言按钮", (await page.locator(".top a[href='#/messages']").count()) === 1);
+  await page.click("[data-section=announcement-bar] a:has-text('发公告')");
+  await page.waitForSelector("#msg-input");
+  await page.fill("#msg-input", "走查公告：圣诞节 25、26 日不送货");
+  const t1 = await clickForToast(page, page.locator("form.composer button[type=submit]"));
+  ok("公告发出去了", /已发送/.test(t1), t1);
+  await page.waitForSelector("text=走查公告：圣诞节");
+  await page.click("a.who-row:has-text('销售甲')");
+  await page.waitForSelector("[data-section=thread]");
+  ok("公司能看到销售甲的留言", /Dixie 明天上午/.test(await text(page)));
+  ok("对话标着只有公司和销售甲能看到", /只有公司和销售甲能看到/.test(await text(page)));
+  await page.fill("#msg-input", "走查回复：已经排好了");
+  await clickForToast(page, page.locator("form.composer button[type=submit]"));
+  await page.waitForSelector("text=走查回复：已经排好了");
+  await shot(page, "留言-回复销售");
+  await page.goto(WEB + "#/");
+  await page.waitForSelector("[data-section=announcement-bar]");
+  ok("看板上的公告条显示最新公告", /走查公告：圣诞节/.test(await page.locator("[data-section=announcement-bar]").innerText()));
+  await shot(page, "看板-公告条");
+}, page);
 await ctx.close();
 
 role = "司机";
@@ -490,6 +514,23 @@ await step("看通知和最终结果", async () => {
   ok("执行状态四个环节都有时间", (await page.locator("ol.steps time").count()) === 4);
   ok("划线的原数量是销售更正后的 12 箱，不是更正前的 10 箱", (await page.locator("table.t .was").first().innerText()).includes("12"));
   await shot(page, "订单最终-销售");
+}, page);
+await step("留言板：销售看到公告和公司回复", async () => {
+  await page.goto(WEB + "#/");
+  await page.waitForSelector("[data-section=announcement-bar]");
+  ok("首页最上面有公司公告", /走查公告：圣诞节/.test(await page.locator("[data-section=announcement-bar]").innerText()));
+  ok("顶栏留言按钮上有未读数", (await page.locator(".top a[href='#/messages'] .badge").count()) === 1);
+  await shot(page, "首页-公告");
+  await page.click(".top a[href='#/messages']");
+  await page.waitForSelector("[data-section=thread]");
+  const body = await text(page);
+  ok("留言页能看到公司的回复", /走查回复：已经排好了/.test(body));
+  ok("留言页标着别人看不到", /别的销售和司机看不到/.test(body));
+  await page.fill("#msg-input", "走查留言：谢谢");
+  await clickForToast(page, page.locator("form.composer button[type=submit]"));
+  await page.waitForSelector("text=走查留言：谢谢");
+  ok("看过留言后未读数清零", (await page.locator(".top a[href='#/messages'] .badge").count()) === 0);
+  await shot(page, "留言");
 }, page);
 await ctx.close();
 

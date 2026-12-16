@@ -306,5 +306,50 @@ select t.ok(public.needs_bootstrap() = false, '已有管理员时不需要初始
 select t.fails($$select public.bootstrap_admin('冒充者')$$, '已有管理员时不能再把自己设为管理员');
 select t.ok((select count(*) from public.orders) = 0, '没有资料的登录用户看不到任何订单');
 
+
+-- 留言板
+reset role; update public.profiles set active = true where id = '00000000-0000-0000-0000-00000000a002'; update public.event_recipients set read_at = now(); set role authenticated;
+select t.as_user('00000000-0000-0000-0000-00000000c001');
+select t.ok(public.post_message('25、26 日放假不送货', null, true, '公司Agent') > 0, '公司能发公告');
+select t.as_user('00000000-0000-0000-0000-00000000a001');
+select t.fails($$select public.post_message('我也想发公告', null, true)$$, '销售不能发公告');
+select t.ok(public.post_message('Dixie 明天上午要到') > 0, '销售能给公司留言');
+select t.fails($$select public.post_message('   ')$$, '空留言不行');
+select t.as_user('00000000-0000-0000-0000-00000000d001');
+select t.ok(public.post_message('Woodbine 那家下午关门早') > 0, '司机能给公司留言');
+select t.as_user('00000000-0000-0000-0000-00000000c002');
+select t.ok(public.post_message('好的，排第一站', '00000000-0000-0000-0000-00000000a001') > 0, '公司能回复销售甲');
+select t.fails($$select public.post_message('没写给谁')$$, '公司回复要写给谁');
+select t.fails($$select public.post_message('发给公司一', '00000000-0000-0000-0000-00000000c001')$$, '公司不能给公司账号发一对一留言');
+select t.as_user('00000000-0000-0000-0000-0000000000a9');
+select t.fails($$select public.post_message('管理员留言')$$, '管理员不能发留言');
+select t.ok((select count(*) from public.messages) = 4, '管理员能看到全部留言');
+select t.as_user('00000000-0000-0000-0000-00000000a001');
+select t.ok((select count(*) from public.messages) = 3, '销售甲看到公告、自己的留言和公司的回复');
+select t.ok(not exists (select 1 from public.messages where thread_user = '00000000-0000-0000-0000-00000000d001'), '销售甲看不到司机的留言');
+select t.as_user('00000000-0000-0000-0000-00000000a002');
+select t.ok((select count(*) from public.messages) = 1, '销售乙只看到公告');
+select t.ok(not exists (select 1 from public.events where message_id is not null and type = 'message'), '销售乙看不到别人留言的通知');
+select t.ok(not exists (select 1 from public.message_threads()), '销售看不到全部对话列表');
+select t.as_user('00000000-0000-0000-0000-00000000c001');
+select t.ok((select count(*) from public.messages) = 4, '公司能看到所有留言');
+select t.ok((select unread from public.message_threads() where name = '销售甲') = 1, '公司一有 1 条销售甲的未读留言');
+select t.ok((select unread from public.message_threads() where name = '司机一') = 1, '公司一有 1 条司机一的未读留言');
+select t.ok(public.mark_messages_read('00000000-0000-0000-0000-00000000a001') = 1, '公司一只把销售甲的对话标为已读');
+select t.ok((select unread from public.message_threads() where name = '司机一') = 1, '司机一的留言还是未读');
+reset role;
+select t.ok((select array_agg(p.name order by p.name) from public.event_recipients r join public.events e on e.id = r.event_id
+               join public.profiles p on p.id = r.user_id join public.messages m on m.id = e.message_id
+              where m.kind = 'announcement') = array['公司二', '司机一', '司机二', '销售乙', '销售甲'], '公告通知所有人（除了自己和管理员）');
+select t.ok((select array_agg(p.name order by p.name) from public.event_recipients r join public.events e on e.id = r.event_id
+               join public.profiles p on p.id = r.user_id join public.messages m on m.id = e.message_id
+              where m.body = 'Dixie 明天上午要到') = array['公司一', '公司二'], '销售留言通知所有公司账号');
+select t.ok((select array_agg(p.name order by p.name) from public.event_recipients r join public.events e on e.id = r.event_id
+               join public.profiles p on p.id = r.user_id join public.messages m on m.id = e.message_id
+              where m.body = '好的，排第一站') = array['销售甲'], '公司回复只通知那一个人');
+set role authenticated;
+select t.as_user('00000000-0000-0000-0000-00000000a001');
+select t.ok((select count(*) from public.my_notifications(true, 50, null) where message_id is not null) = 2, '销售甲的通知里有公告和公司的回复');
+select t.ok(public.mark_messages_read() = 2, '销售甲看过留言后标为已读');
 reset role;
 \echo ALL_TESTS_PASSED

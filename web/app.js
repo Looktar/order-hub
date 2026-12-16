@@ -31,7 +31,8 @@ const roleLabel = (r) => t(`role_${r}`);
 const defaultUnit = (c) => t(`unit_${c}`);
 
 let me = null;          // 当前用户资料
-let unread = 0;
+let unread = 0;        // 没读的订单通知
+let unreadMsg = 0;     // 没读的留言和公告
 let pollTimer = null;
 
 // ------------------------------------------------------------------ 小工具
@@ -65,6 +66,7 @@ const I = {
   cam: "M4 8h3l2-3h6l2 3h3v11H4z|M12 16.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z", gear: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z|M19 12a7 7 0 0 0-.1-1.2l2-1.6-2-3.4-2.4 1a7 7 0 0 0-2-1.2L14 3h-4l-.5 2.6a7 7 0 0 0-2 1.2l-2.4-1-2 3.4 2 1.6A7 7 0 0 0 5 12c0 .4 0 .8.1 1.2l-2 1.6 2 3.4 2.4-1a7 7 0 0 0 2 1.2L10 21h4l.5-2.6a7 7 0 0 0 2-1.2l2.4 1 2-3.4-2-1.6c.1-.4.1-.8.1-1.2z",
   check: "M5 12.5l4.5 4.5L19 7", logo: "M3 12a2 2 0 1 0 4 0a2 2 0 1 0-4 0|M10 12a2 2 0 1 0 4 0a2 2 0 1 0-4 0|M17 12a2 2 0 1 0 4 0a2 2 0 1 0-4 0|M7 12h3M14 12h3",
   people: "M16 19v-1a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v1|M9 10a3 3 0 1 0 0-6 3 3 0 0 0 0 6z|M22 19v-1a4 4 0 0 0-3-3.9|M16 4.1a3 3 0 0 1 0 5.8",
+  chat: "M4 5h16v11H9l-5 4z", megaphone: "M3 10v4h3l6 4V6l-6 4z|M16 9a4 4 0 0 1 0 6",
   globe: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z|M3 12h18|M12 3a14 14 0 0 1 0 18|M12 3a14 14 0 0 0 0 18",
 };
 const fmtQty = (q) => String(Number(q));
@@ -157,6 +159,8 @@ function shell(...content) {
     h("span", { class: "who" }, `${me.name} · ${roleLabel(me.role)}`),
     h("span", { class: "grow" }),
     me.role === "sales" || me.role === "company" ? h("a", { href: "#/new", class: "btn primary", "aria-label": t("new_order") }, icon(I.plus, 16), h("span", { class: "t" }, t("new_order"))) : null,
+    h("a", { href: "#/messages", class: "iconbtn", "aria-label": t("messages_label", { n: unreadMsg }) }, icon(I.chat),
+      unreadMsg ? h("span", { class: "badge", "aria-hidden": "true" }, unreadMsg > 99 ? "99+" : unreadMsg) : null),
     bell,
     isAdmin() ? h("a", { href: "#/admin", class: "iconbtn", "aria-label": t("accounts") }, icon(I.people)) : null,
     h("a", { href: "#/settings", class: "iconbtn", "aria-label": t("settings") }, icon(I.gear)),
@@ -256,6 +260,7 @@ async function homeView() {
   const card = me.role === "driver" ? driverCard : orderCard;
   shell(h("div", { class: "narrow stack" },
     h("h1", { style: "font-size:20px" }, me.role === "sales" ? t("my_orders") : t("my_deliveries")),
+    await announcementBar(),
     me.role === "sales" ? h("p", { class: "small muted", style: "margin:0" }, t("agent_hint")) : null,
     h("h2", { class: "small muted" }, t("in_progress", { n: active.length })),
     h("div", { class: "list" }, active.length ? active.map(card) : h("div", { class: "empty" }, me.role === "sales" ? t("no_active_orders") : t("no_deliveries"))),
@@ -296,6 +301,7 @@ async function boardView(orders) {
     me.role === "company" ? h("div", { class: "row", style: "margin-bottom:16px" },
       h("a", { href: "#/new", class: "btn primary", "data-action": "company-new-order" }, icon(I.plus, 16), t("new_order")),
       h("span", { class: "small muted" }, t("phone_order_hint"))) : null,
+    await announcementBar(),
     h("div", { class: "layout" }, filters, board)));
 }
 
@@ -693,10 +699,11 @@ async function cancelView(id) {
 
 // ------------------------------------------------------------------ 通知
 async function notificationsView() {
-  const list = await rpc("my_notifications", { p_unread_only: false, p_limit: 100, p_lang: getLang() });
+  const list = (await rpc("my_notifications", { p_unread_only: false, p_limit: 100, p_lang: getLang() })).filter((n) => !n.message_id);
+  const unreadIds = list.filter((n) => !n.read_at).map((n) => n.event_id);
   shell(h("div", { class: "narrow stack" },
     h("div", { class: "row" }, h("h1", { style: "font-size:20px" }, t("notifications")), h("span", { class: "spacer" }),
-      unread ? h("button", { class: "btn", type: "button", onclick: async () => { await rpc("mark_read", { p_event_ids: null }); unread = 0; route(); } }, t("mark_all_read")) : null),
+      unreadIds.length ? h("button", { class: "btn", type: "button", onclick: async () => { await rpc("mark_read", { p_event_ids: unreadIds }); await refreshUnread(); route(); } }, t("mark_all_read")) : null),
     h("div", { class: "list" }, list.length ? list.map((n) => h("a", {
       href: `#/order/${n.order_id}`, class: `notice ${n.read_at ? "" : "unread"}`,
       onclick: () => { if (!n.read_at) rpc("mark_read", { p_event_ids: [n.event_id] }).then(refreshUnread); },
@@ -706,13 +713,110 @@ async function notificationsView() {
 async function refreshUnread() {
   try {
     const list = await rpc("my_notifications", { p_unread_only: true, p_limit: 200, p_lang: getLang() });
-    const n = list.length;
-    if (n !== unread) {
-      unread = n;
-      const b = document.querySelector(".top a[href='#/notifications']");
-      if (b) { b.querySelector(".badge")?.remove(); b.setAttribute("aria-label", t("notifications_label", { n })); if (n) b.append(h("span", { class: "badge", "aria-hidden": "true" }, n > 99 ? "99+" : n)); }
-    }
+    const setBadge = (href, label, n) => {
+      const b = document.querySelector(`.top a[href='${href}']`);
+      if (b) { b.querySelector(".badge")?.remove(); b.setAttribute("aria-label", t(label, { n })); if (n) b.append(h("span", { class: "badge", "aria-hidden": "true" }, n > 99 ? "99+" : n)); }
+    };
+    const n = list.filter((x) => !x.message_id).length, m = list.filter((x) => x.message_id).length;
+    if (n !== unread) { unread = n; setBadge("#/notifications", "notifications_label", n); }
+    if (m !== unreadMsg) { unreadMsg = m; setBadge("#/messages", "messages_label", m); }
   } catch { /* 网络不好时下次再试 */ }
+}
+
+// ------------------------------------------------------------------ 留言板
+const MSG_SELECT = "id,kind,body,via,created_at,thread_user,author:profiles!messages_author_id_fkey(id,name,role)";
+async function latestAnnouncement() {
+  const { data } = await sb.from("messages").select(MSG_SELECT).eq("kind", "announcement").order("created_at", { ascending: false }).limit(1);
+  return data?.[0] || null;
+}
+// 看板和首页最上面的公告条
+async function announcementBar() {
+  const a = await latestAnnouncement();
+  const company = me.role === "company" || me.role === "admin";
+  if (!a && !company) return unreadMsg ? h("a", { href: "#/messages", class: "info", "data-section": "announcement-bar" }, t("msg_unread_link", { n: unreadMsg })) : null;
+  return h("section", { class: "ann-bar", "data-section": "announcement-bar", "aria-labelledby": "ann-h" },
+    h("div", { class: "ann-text" },
+      h("div", { class: "row", style: "gap:8px" }, h("h2", { id: "ann-h" }, t("announcement")), company ? h("span", { class: "chip blue" }, t("ann_everyone")) : null),
+      a ? [h("p", { class: "ann-body" }, a.body), h("span", { class: "tiny muted" }, `${a.author?.name || ""} · ${viaText(a.via)} · `, timeEl(a.created_at))]
+        : h("p", { class: "ann-body muted" }, t("ann_none")),
+      !company && unreadMsg ? h("a", { href: "#/messages", class: "small" }, t("msg_unread_link", { n: unreadMsg })) : null),
+    company ? h("div", { class: "row", style: "gap:8px" },
+      h("a", { href: "#/messages", class: "btn" }, unreadMsg ? t("view_messages_n", { n: unreadMsg }) : t("view_messages")),
+      me.role === "company" ? h("a", { href: "#/messages/announcements", class: "btn primary" }, t("post_announcement")) : null) : null);
+}
+function msgBubble(x) {
+  const mine = x.author?.id === me.id || (me.role === "company" && x.author?.role === "company");
+  return h("div", { class: `msg ${mine ? "mine" : ""}` },
+    h("span", { class: "msg-body" }, x.body),
+    h("span", { class: "tiny muted" }, `${x.author?.id === me.id ? t("me") : x.author?.name || ""} · ${viaText(x.via)} · `, timeEl(x.created_at)));
+}
+function annItem(x) {
+  return h("div", { class: "notice" }, h("span", { class: "msg-body" }, x.body),
+    h("span", { class: "tiny muted" }, `${x.author?.name || ""} · ${viaText(x.via)} · `, timeEl(x.created_at)));
+}
+function composer(labelText, btnText, send) {
+  const ta = h("textarea", { class: "i", id: "msg-input", rows: "3", maxlength: "2000" });
+  const err = h("div", { class: "err", role: "alert", hidden: true });
+  const btn = h("button", { class: "btn primary", type: "submit" }, btnText);
+  return h("form", { class: "stack composer", onsubmit: async (e) => {
+    e.preventDefault();
+    if (!ta.value.trim()) { err.textContent = t("msg_write_first"); err.hidden = false; return; }
+    btn.disabled = true; err.hidden = true;
+    try { await send(ta.value.trim()); toast(t("msg_sent")); route(); }
+    catch (ex) { err.textContent = errText(ex); err.hidden = false; btn.disabled = false; }
+  } }, h("label", { class: "f", for: "msg-input" }, labelText), ta, err, h("div", { class: "row", style: "justify-content:flex-end" }, btn));
+}
+async function messagesView(sub) {
+  const company = me.role === "company" || me.role === "admin";
+  if (!company) {
+    const [{ data: anns }, { data: mine }] = await Promise.all([
+      sb.from("messages").select(MSG_SELECT).eq("kind", "announcement").order("created_at", { ascending: false }).limit(20),
+      sb.from("messages").select(MSG_SELECT).eq("thread_user", me.id).order("created_at").limit(200),
+    ]);
+    if (unreadMsg) { await rpc("mark_messages_read", { p_thread: null, p_announcements: false }); await refreshUnread(); }
+    return shell(h("div", { class: "narrow stack" }, backLink("#/", t("back")),
+      h("h1", { style: "font-size:20px" }, t("messages")),
+      h("h2", { class: "small muted" }, t("announcement")),
+      h("div", { class: "list" }, anns?.length ? anns.map(annItem) : h("div", { class: "empty" }, t("ann_none"))),
+      h("div", { class: "row", style: "justify-content:space-between" }, h("h2", { class: "small muted" }, t("me_and_company")), h("span", { class: "chip" }, t("private_to_company"))),
+      h("div", { class: "thread", "data-section": "thread" }, mine?.length ? mine.map(msgBubble) : h("div", { class: "empty" }, t("msg_none_yet"))),
+      composer(t("write_to_company"), t("send"), (body) => rpc("post_message", { p_body: body, p_to: null, p_announcement: false, p_via: null })),
+      h("p", { class: "tiny muted", style: "margin:0" }, t("msg_agent_hint"))));
+  }
+  const threads = await rpc("message_threads", {});
+  const pick = sub || "announcements";
+  const sel = threads.find((x) => x.user_id === pick);
+  const nav = h("nav", { class: "threads", "aria-label": t("messages") },
+    h("a", { href: "#/messages/announcements", class: "who-row", "aria-current": pick === "announcements" ? "page" : null },
+      h("span", { class: "avatar blue" }, icon(I.megaphone, 18)),
+      h("span", { class: "who-text" }, h("b", {}, t("announcement")), h("span", { class: "small muted" }, t("ann_everyone")))),
+    h("span", { class: "tiny muted", style: "padding:8px 12px 0" }, t("direct_hint")),
+    threads.map((x) => h("a", { href: `#/messages/${x.user_id}`, class: "who-row", "aria-current": pick === x.user_id ? "page" : null },
+      h("span", { class: "avatar" }, (x.name || "?").slice(0, 1)),
+      h("span", { class: "who-text" },
+        h("span", { class: "row", style: "justify-content:space-between;gap:8px;flex-wrap:nowrap" }, h("b", {}, x.name), x.last_at ? h("span", { class: "tiny muted" }, timeEl(x.last_at)) : null),
+        h("span", { class: "small muted one-line" }, x.last_body || roleLabel(x.role))),
+      x.unread ? h("span", { class: "count" }, x.unread) : null)));
+  let panel;
+  if (!sel) {
+    const { data: anns } = await sb.from("messages").select(MSG_SELECT).eq("kind", "announcement").order("created_at", { ascending: false }).limit(50);
+    await rpc("mark_messages_read", { p_thread: null, p_announcements: true });
+    panel = h("section", { class: "card thread-card", "aria-labelledby": "th-h" },
+      h("div", { class: "row" }, h("h2", { id: "th-h", style: "font-size:16px" }, t("announcement")), h("span", { class: "chip blue" }, t("ann_everyone"))),
+      me.role === "company" ? composer(t("post_announcement_label"), t("post_announcement"), (body) => rpc("post_message", { p_body: body, p_to: null, p_announcement: true, p_via: null })) : null,
+      h("div", { class: "list" }, anns?.length ? anns.map(annItem) : h("div", { class: "empty" }, t("ann_none"))));
+  } else {
+    const { data: rows } = await sb.from("messages").select(MSG_SELECT).eq("thread_user", sel.user_id).order("created_at").limit(200);
+    if (sel.unread) await rpc("mark_messages_read", { p_thread: sel.user_id, p_announcements: false });
+    panel = h("section", { class: "card thread-card", "aria-labelledby": "th-h" },
+      h("div", { class: "row" }, h("h2", { id: "th-h", style: "font-size:16px" }, sel.name), h("span", { class: "chip" }, t("private_between", { name: sel.name }))),
+      h("div", { class: "thread", "data-section": "thread" }, rows?.length ? rows.map(msgBubble) : h("div", { class: "empty" }, t("msg_none_yet"))),
+      me.role === "company" ? composer(t("reply_to", { name: sel.name }), t("send_to", { name: sel.name }),
+        (body) => rpc("post_message", { p_body: body, p_to: sel.user_id, p_announcement: false, p_via: null }))
+        : h("div", { class: "info" }, t("admin_messages_read_only")));
+  }
+  await refreshUnread();
+  shell(h("div", { class: "page stack" }, h("h1", { style: "font-size:20px" }, t("messages")), h("div", { class: "split" }, h("div", { class: "side", style: "flex:1 1 280px;max-width:360px" }, nav), h("div", { class: "main" }, panel))));
 }
 
 // ------------------------------------------------------------------ 设置：语言、Agent 令牌、账号管理
@@ -851,6 +955,7 @@ async function route() {
     else if ((m = hash.match(/^#\/order\/(\d+)\/cancel$/))) await cancelView(Number(m[1]));
     else if ((m = hash.match(/^#\/order\/(\d+)$/))) await orderView(Number(m[1]));
     else if (hash === "#/notifications") await notificationsView();
+    else if ((m = hash.match(/^#\/messages(?:\/([\w-]+))?$/))) await messagesView(m[1] || null);
     else if (hash === "#/settings") await settingsView();
     else if (hash === "#/admin") await adminView();
     else await homeView();

@@ -75,6 +75,8 @@ Each notification has `type`, `order_id` and a one-sentence `summary` in the use
 | issue | The driver reported a delivery problem | Company + that order's sales rep |
 | issue_resolved | The company resolved the problem | That order's sales rep + driver |
 | cancelled | The company cancelled the order | That order's sales rep + driver (if assigned) |
+| announcement | The company posted a notice (`message_id` is set) | Everyone |
+| message | Someone left you a message on the message board (`message_id` is set) | From a sales rep or driver → all company accounts; company reply → only that one person |
 
 You are never notified about your own actions.
 
@@ -125,6 +127,35 @@ The hub sends a POST with a JSON body:
 - The `X-OrderHub-Signature: sha256=…` header is an HMAC-SHA256 of the body with your secret. Check it first and discard the message if it doesn't match.
 - Tell your user using `summary`; for details `GET api_order_url`; after telling them, `POST mark_read`.
 - If your URL fails, the hub does not retry. The notifications stay in `/notifications`, so catch up with section 4.1 next time.
+
+## 4.3 Message board
+
+The company can post **notices** that everyone sees. Sales reps and drivers also have a **one-to-one conversation** with the company: they see only their own conversation; the company sees everyone's. A company reply is visible only to that one person.
+
+New notices and messages show up in `/notifications` like order updates (`type` is `announcement` or `message`, with a `message_id`), and are pushed to your webhook right away if you registered one. Pass them on to your user during your regular check, e.g. "The company posted a notice: no deliveries on the 25th and 26th."
+
+```bash
+# notices (everyone can read)
+curl -s "$API/announcements" -H "Authorization: Bearer $TOKEN"
+# sales reps and drivers: notices plus my conversation with the company
+curl -s "$API/messages" -H "Authorization: Bearer $TOKEN"
+# sales reps and drivers: leave a message for the company (when your user asks you to tell the company something)
+curl -s -X POST "$API/messages" -H "Authorization: Bearer $TOKEN" -H "X-Agent-Name: Claude" \
+  -H "Content-Type: application/json" -d '{"body": "Dixie Auto needs it before 10 am tomorrow"}'
+# company: list of conversations (last message and unread count); open one with ?name= or ?user=
+curl -s "$API/messages" -H "Authorization: Bearer $TOKEN"
+curl -s "$API/messages?name=Ana" -H "Authorization: Bearer $TOKEN"
+# company: reply to one person (to = their id, or to_name = their name)
+curl -s -X POST "$API/messages" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"to_name": "Ana", "body": "OK, first stop tomorrow"}'
+# company: post a notice
+curl -s -X POST "$API/announcements" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"body": "No deliveries on Dec 25 and 26"}'
+# mark messages as read (the company can pass {"user": "<id>"} for one conversation only)
+curl -s -X POST "$API/messages/read" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{}'
+```
+
+Check the wording with your user before you leave a message for them. Messages can be up to 2000 characters.
 
 ## 5. Reading orders
 

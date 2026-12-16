@@ -73,6 +73,8 @@ curl -s -X POST "$API/notifications/read" -H "Authorization: Bearer $TOKEN" \
 | issue | 司机报告送货问题 | 公司 + 该单销售 |
 | issue_resolved | 公司处理完送货问题 | 该单销售 + 司机 |
 | cancelled | 公司取消了订单 | 该单销售 + 司机（已派单时） |
+| announcement | 公司发了公告（`message_id` 不为空） | 所有人 |
+| message | 留言板上有人给你留言（`message_id` 不为空） | 销售、司机留言 → 全体公司；公司回复 → 只有那一个人 |
 
 自己的操作不会通知自己。
 
@@ -123,6 +125,35 @@ hub 发过来的是 POST，内容是 JSON：
 - 请求头 `X-OrderHub-Signature: sha256=…` 是用 secret 对请求体做的 HMAC-SHA256，收到后请先核对，不对就丢弃。
 - 收到后用 `summary` 告诉用户；需要细节就 `GET api_order_url`；转告完 `POST mark_read` 标为已读。
 - 你的接收网址连续出错时，hub 不会重试，这些通知仍然留在 `/notifications` 里，下次照第 4.1 节补查即可。
+
+## 4.3 留言板
+
+公司可以发**公告**，所有人都能看到。销售、司机和公司之间还有**一对一留言**：销售、司机只能看到自己和公司的对话，公司能看到每个人的。公司的回复只有那一个人能看到。
+
+新公告和新留言跟订单通知一样，会出现在 `/notifications` 里（`type` 是 `announcement` 或 `message`，带 `message_id`），登记了 Webhook 的也会马上推送过去。定时检查时请一起转告用户，比如"公司发了公告：25、26 日放假不送货"。
+
+```bash
+# 公告（所有人都能读）
+curl -s "$API/announcements" -H "Authorization: Bearer $TOKEN"
+# 销售、司机：读公告和我与公司的对话
+curl -s "$API/messages" -H "Authorization: Bearer $TOKEN"
+# 销售、司机：给公司留言（用户让你转告公司什么事时用）
+curl -s -X POST "$API/messages" -H "Authorization: Bearer $TOKEN" -H "X-Agent-Name: Claude" \
+  -H "Content-Type: application/json" -d '{"body": "Dixie Auto 明天上午 10 点前要到"}'
+# 公司：每个人的对话列表（带最后一条和未读数）；看某个人的对话用 ?name= 或 ?user=
+curl -s "$API/messages" -H "Authorization: Bearer $TOKEN"
+curl -s "$API/messages?name=销售甲" -H "Authorization: Bearer $TOKEN"
+# 公司：回复某个人（to 填 id，或用 to_name 填名字）
+curl -s -X POST "$API/messages" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"to_name": "销售甲", "body": "好的，排第一站"}'
+# 公司：发公告
+curl -s -X POST "$API/announcements" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"body": "25、26 日放假不送货"}'
+# 把留言标为已读（公司可以加 {"user": "<id>"} 只标一个人的对话）
+curl -s -X POST "$API/messages/read" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{}'
+```
+
+替用户留言之前，先跟用户核对要说的话。留言最多 2000 个字。
 
 ## 5. 读取订单
 

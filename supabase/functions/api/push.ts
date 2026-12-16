@@ -65,7 +65,7 @@ export async function dispatch(sql: postgres.Sql, eventIds: number[]) {
   if (!eventIds.length) return { sent: 0 };
   const keys = await vapidKeys(sql);
   const rows = await sql`
-    select e.order_id, e.type, e.summary, e.summary_i18n, p.lang,
+    select e.order_id, e.message_id, e.type, e.summary, e.summary_i18n, p.lang,
            s.endpoint, s.p256dh, s.auth, s.site_url
       from public.event_recipients r
       join public.events e on e.id = r.event_id
@@ -77,10 +77,11 @@ export async function dispatch(sql: postgres.Sql, eventIds: number[]) {
     const lang: Lang = pickLang(r.lang);
     const body = (r.summary_i18n && r.summary_i18n[lang]) || r.summary;
     const ok = await sendOne(sql, keys, r as unknown as Sub, {
-      title: t(lang, "push_title", { id: r.order_id }),
+      title: r.order_id ? t(lang, "push_title", { id: r.order_id })
+        : t(lang, r.type === "announcement" ? "push_title_announcement" : "push_title_message"),
       body,
-      url: `${r.site_url || SUBJECT}#/order/${r.order_id}`,
-      tag: `order-${r.order_id}`,
+      url: r.order_id ? `${r.site_url || SUBJECT}#/order/${r.order_id}` : `${r.site_url || SUBJECT}#/messages`,
+      tag: r.order_id ? `order-${r.order_id}` : `message-${r.message_id}`,
       type: r.type,
     });
     if (ok) sent++;

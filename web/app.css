@@ -146,3 +146,26 @@ ol.steps li { display: flex; align-items: center; gap: 10px; }
 .user-role select { min-height: 40px; font-size: 14px; }
 .user-actions { flex: 1 1 100%; display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }
 @media (min-width: 700px) { .user-actions { flex: 0 1 auto; } }
+
+/* 留言板 */
+.ann-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; margin-bottom: 16px; padding: 14px 16px; background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--blue); border-radius: var(--radius); }
+.narrow .ann-bar { margin-bottom: 0; }
+.ann-text { flex: 1 1 420px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.ann-text h2 { font-size: 14px; font-weight: 700; }
+.ann-body { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg-body { white-space: pre-wrap; overflow-wrap: anywhere; }
+.thread { display: flex; flex-direction: column; gap: 12px; }
+.msg { align-self: flex-start; max-width: min(560px, 85%); display: flex; flex-direction: column; gap: 2px; padding: 10px 14px; border-radius: var(--radius); background: var(--bg); border: 1px solid var(--line2); }
+.narrow .msg { background: var(--card); border-color: var(--line); }
+.msg.mine { align-self: flex-end; background: var(--blue-bg); border-color: transparent; }
+.threads { display: flex; flex-direction: column; gap: 2px; padding: 8px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); }
+.who-row { display: flex; align-items: center; gap: 10px; min-height: 60px; padding: 8px 12px; border-radius: 8px; color: var(--text); text-decoration: none; }
+.who-row:hover { background: var(--bg); color: var(--text); }
+.who-row[aria-current="page"] { background: var(--blue-bg); }
+.avatar { flex: 0 0 auto; width: 36px; height: 36px; border-radius: 18px; display: inline-flex; align-items: center; justify-content: center; background: #E9ECF0; color: #3D4753; font-weight: 700; font-size: 14px; }
+.avatar.blue { background: var(--blue-bg); color: var(--blue-d); }
+.who-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+.one-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.count { flex: 0 0 auto; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px; background: #C2410C; color: #fff; font-size: 12px; font-weight: 700; line-height: 20px; text-align: center; }
+.thread-card { gap: 16px; }
+.composer { padding-top: 12px; border-top: 1px solid var(--line2); }

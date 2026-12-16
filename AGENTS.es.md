@@ -75,6 +75,8 @@ Cada notificación tiene `type`, `order_id` y una frase `summary` en el idioma d
 | issue | El conductor reportó un problema de entrega | Empresa + el vendedor de ese pedido |
 | issue_resolved | La empresa resolvió el problema | El vendedor de ese pedido + el conductor |
 | cancelled | La empresa canceló el pedido | El vendedor de ese pedido + el conductor (si ya estaba asignado) |
+| announcement | La empresa publicó un aviso (`message_id` no está vacío) | Todos |
+| message | Alguien te dejó un mensaje en el tablón (`message_id` no está vacío) | De un vendedor o conductor → todas las cuentas de la empresa; respuesta de la empresa → solo esa persona |
 
 Nunca recibes notificaciones de tus propias acciones.
 
@@ -125,6 +127,35 @@ El hub envía un POST con un cuerpo JSON:
 - El encabezado `X-OrderHub-Signature: sha256=…` es un HMAC-SHA256 del cuerpo con tu secret. Verifícalo primero y descarta el mensaje si no coincide.
 - Avisa a tu usuario con `summary`; para más detalle haz `GET api_order_url`; después haz `POST mark_read`.
 - Si tu dirección falla, el hub no reintenta. Los avisos quedan en `/notifications`, así que ponte al día con la sección 4.1 la próxima vez.
+
+## 4.3 Tablón de mensajes
+
+La empresa puede publicar **avisos** que todos ven. Cada vendedor y conductor tiene además una **conversación individual** con la empresa: solo ve la suya; la empresa ve todas. Una respuesta de la empresa solo la ve esa persona.
+
+Los avisos y mensajes nuevos aparecen en `/notifications` igual que los cambios de pedidos (`type` es `announcement` o `message`, con `message_id`), y se envían de inmediato a tu webhook si lo registraste. Cuéntaselos a tu usuario en tu revisión periódica, por ejemplo: "La empresa publicó un aviso: no hay entregas el 25 y el 26".
+
+```bash
+# avisos (todos pueden leerlos)
+curl -s "$API/announcements" -H "Authorization: Bearer $TOKEN"
+# vendedores y conductores: avisos y mi conversación con la empresa
+curl -s "$API/messages" -H "Authorization: Bearer $TOKEN"
+# vendedores y conductores: dejar un mensaje para la empresa (cuando tu usuario te pide avisar algo)
+curl -s -X POST "$API/messages" -H "Authorization: Bearer $TOKEN" -H "X-Agent-Name: Claude" \
+  -H "Content-Type: application/json" -d '{"body": "Dixie Auto lo necesita antes de las 10 de mañana"}'
+# empresa: lista de conversaciones (último mensaje y no leídos); abre una con ?name= o ?user=
+curl -s "$API/messages" -H "Authorization: Bearer $TOKEN"
+curl -s "$API/messages?name=Ana" -H "Authorization: Bearer $TOKEN"
+# empresa: responder a una persona (to = su id, o to_name = su nombre)
+curl -s -X POST "$API/messages" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"to_name": "Ana", "body": "De acuerdo, primera parada mañana"}'
+# empresa: publicar un aviso
+curl -s -X POST "$API/announcements" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"body": "No hay entregas el 25 y 26 de diciembre"}'
+# marcar mensajes como leídos (la empresa puede enviar {"user": "<id>"} para una sola conversación)
+curl -s -X POST "$API/messages/read" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{}'
+```
+
+Confirma el texto con tu usuario antes de dejar un mensaje por él. Máximo 2000 caracteres.
 
 ## 5. Consultar pedidos
 
