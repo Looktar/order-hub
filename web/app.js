@@ -270,7 +270,9 @@ async function homeView() {
 
 let boardFilter = "all";
 let driversCache = null;
-async function boardView(orders) {
+async function boardView(orders, bar) {
+  // 公告条只在进看板时取一次，切换筛选时直接用，不用再等网络
+  if (bar === undefined) bar = await announcementBar();
   if (me.role === "company" && !driversCache) {
     const { data } = await sb.from("profiles").select("id,name").eq("role", "driver").eq("active", true).order("name");
     driversCache = data || [];
@@ -285,7 +287,7 @@ async function boardView(orders) {
   const filters = h("nav", { class: "filters", "aria-label": t("filters") },
     Object.entries(F).map(([k, [label, fn]]) => h("button", {
       type: "button", "aria-pressed": String(boardFilter === k),
-      onclick: () => { boardFilter = k; boardView(orders); },
+      onclick: () => { boardFilter = k; boardView(orders, bar); },
     }, h("span", {}, t(label)), h("span", { class: "muted" }, orders.filter(fn).length))));
   const shown = orders.filter(F[boardFilter][1]);
   const cols = boardFilter === "cancelled" ? ["cancelled"] : STATUS_ORDER;
@@ -301,7 +303,7 @@ async function boardView(orders) {
     me.role === "company" ? h("div", { class: "row", style: "margin-bottom:16px" },
       h("a", { href: "#/new", class: "btn primary", "data-action": "company-new-order" }, icon(I.plus, 16), t("new_order")),
       h("span", { class: "small muted" }, t("phone_order_hint"))) : null,
-    await announcementBar(),
+    bar,
     h("div", { class: "layout" }, filters, board)));
 }
 
