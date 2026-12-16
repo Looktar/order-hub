@@ -109,7 +109,7 @@ await ctx.close();
 
 // 4. 销售甲看通知和订单结果
 ({ ctx, page } = await session(phone, "sales-a", "pass-sales-a"));
-check(await page.locator(".badge").count() === 1, "销售甲有未读通知角标");
+check(await page.locator(".top a[href='#/notifications'] .badge").count() === 1, "销售甲有未读通知角标");
 await page.click("a[href='#/notifications']");
 await page.waitForSelector(".notice");
 const text = await page.locator(".list").innerText();
