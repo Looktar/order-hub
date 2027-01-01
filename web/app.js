@@ -713,13 +713,20 @@ function reasonChips(target, keys) {
 
 // 拍签收照片后直接确认送达
 async function deliverWithPhoto(orderId, file, btn) {
-  try {
-    if (btn) { btn.classList.add("busy"); btn.setAttribute("aria-busy", "true"); }
-    toast(t("uploading"));
-    await uploadPhoto(orderId, "signoff", file);
-    await rpc("confirm_delivered", { p_order: orderId, p_via: null });
-    toast(t("delivered_toast"));
-  } catch (e) { toast(errText(e)); }
+  if (btn) { btn.classList.add("busy"); btn.setAttribute("aria-busy", "true"); }
+  toast(t("uploading"));
+  try { await uploadPhoto(orderId, "signoff", file); }
+  catch (e) {
+    // 没信号时把拍好的照片留着，信号恢复后点一下就行，不用重拍
+    const retry = h("button", { class: "btn primary big", type: "button", "data-action": "retry-signoff", onclick: () => deliverWithPhoto(orderId, file, retry) }, t("retry_signoff"));
+    return show(h("div", { class: "narrow stack", "data-hold": "", "data-state": "signoff-left" },
+      h("h1", { style: "font-size:20px" }, t("delivery_no", { id: orderId })),
+      h("div", { class: "err", role: "alert" }, t("signoff_failed"), " ", errText(e)),
+      h("div", { class: "photos" }, h("img", { class: "photo", src: URL.createObjectURL(file), alt: t("signoff_photos") })),
+      retry, h("button", { class: "btn", type: "button", onclick: () => route() }, t("back_to_delivery"))));
+  }
+  try { await rpc("confirm_delivered", { p_order: orderId, p_via: null }); toast(t("delivered_toast")); }
+  catch (e) { toast(errText(e)); }
   route();
 }
 function photoDeliverButton(d, primary = true) {

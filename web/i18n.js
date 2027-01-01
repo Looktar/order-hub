@@ -170,6 +170,8 @@ const D = {
   order_created: ["订单 #{id} 已提交", "Order #{id} submitted", "Pedido #{id} enviado"],
   photos_left: ["订单已经提交成功，还有 {n} 张照片没传上去。", "The order went through, but {n} photo(s) did not upload.", "El pedido se envió, pero faltan {n} foto(s) por subir."],
   retry_photos: ["重新上传 {n} 张照片", "Retry {n} photo(s)", "Reintentar {n} foto(s)"],
+  signoff_failed: ["签收照片没传上去，还没有确认送达。照片已经留着，不用重拍。", "The delivery photo did not upload, so the delivery is not confirmed yet. The photo is kept; no need to retake it.", "La foto de entrega no se subió, así que la entrega aún no está confirmada. La foto se conserva; no hace falta tomarla otra vez."],
+  retry_signoff: ["重新上传并确认送达", "Upload again and confirm delivery", "Subir de nuevo y confirmar entrega"],
   skip_photos: ["先不传，去看订单", "Skip photos and view the order", "Omitir fotos y ver el pedido"],
   need_item: ["至少填一项货品和数量", "Add at least one item with a quantity", "Agrega al menos un artículo con cantidad"],
   order_sent: ["订单 #{id} 已发回公司", "Order #{id} sent to the company", "Pedido #{id} enviado a la empresa"],

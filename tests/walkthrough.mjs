@@ -458,7 +458,14 @@ await step("报告问题", async () => {
 }, page);
 await step("签收与送达", async () => {
   ok("没拍签收照片时没有单独的“确认送达”按钮", (await page.locator("button[data-action=delivered]").count()) === 0);
+  const block = (r) => r.abort();
+  await ctx.route("**/storage/v1/object/photos/**", block);
   await page.setInputFiles("label[data-action=photo-deliver] input[type=file]", PHOTO);
+  await page.waitForSelector("[data-state=signoff-left]");
+  ok("没信号时说明还没送达，照片留着", /还没有确认送达/.test(await text(page)) && (await page.locator("img.photo").count()) === 1);
+  await shot(page, "签收照片没传上");
+  await ctx.unroute("**/storage/v1/object/photos/**", block);
+  await page.click("button[data-action=retry-signoff]");
   await page.waitForSelector("[data-state=delivered]", { timeout: 20000 });
   ok("拍完签收照片直接送达，不用再点确认", true);
   ok("送达后显示送达时间", /送达/.test(await text(page)));
