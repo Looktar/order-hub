@@ -37,7 +37,7 @@ jobs:
         env:
           PASS: ${{ secrets.BACKUP_PASSPHRASE }}
         run: |
-          if [ -z "$PASS" ]; then echo "没有设置 BACKUP_PASSPHRASE，跳过备份"; echo "go=no" >> $GITHUB_OUTPUT; exit 0; fi
+          if [ -z "$PASS" ]; then echo "::warning::没有设置 BACKUP_PASSPHRASE，所以没有备份"; echo "go=no" >> $GITHUB_OUTPUT; exit 0; fi
           # 定时任务每 3 天跑一次，只在周一到周三之间那次备份；手动运行时总是备份
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "$(date +%u)" -le 3 ]; then echo "go=yes" >> $GITHUB_OUTPUT; else echo "go=no" >> $GITHUB_OUTPUT; fi
       - uses: actions/checkout@v4
@@ -48,7 +48,7 @@ jobs:
           PASS: ${{ secrets.BACKUP_PASSPHRASE }}
         run: |
           q="select json_build_object('exported_at', now()"
-          for t in profiles orders order_items order_changes order_photos events event_recipients; do
+          for t in profiles orders order_items order_changes order_photos messages events event_recipients; do
             q="$q, '$t', (select coalesce(json_agg(x), '[]') from public.$t x)"
           done
           scripts/sb_sql.sh "$q) as data" > data.json

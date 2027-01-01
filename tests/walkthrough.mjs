@@ -44,7 +44,7 @@ async function open(opts, login, pw, locale = "zh-CN", keepLang = false) {
     }
     await page.goto(WEB + "#/");
     await page.waitForSelector("h1:has-text('设置')", { state: "detached" });
-    await page.waitForSelector("main .board, main .list, main .empty");
+    await page.waitForSelector("main .bcols, main .list, main .empty");
   }
   return { ctx, page };
 }
@@ -80,11 +80,11 @@ const text = async (page, sel = "main") => (await page.locator(sel).first().inne
 // 等新弹出的提示（不会读到上一条还没消失的）
 const toastText = async (page, before) => {
   const start = before ?? 0;
-  await page.waitForFunction((k) => document.querySelectorAll(".toast").length > k, start, { timeout: 5000 }).catch(() => {});
+  await page.waitForFunction((k) => Number(document.querySelector(".toast")?.dataset.n || 0) > k, start, { timeout: 5000 }).catch(() => {});
   return (await page.locator(".toast").last().innerText().catch(() => "")).trim();
 };
 const clickForToast = async (page, locator) => {
-  const before = await page.locator(".toast").count();
+  const before = await page.evaluate(() => Number(document.querySelector(".toast")?.dataset.n || 0));
   await locator.click();
   return toastText(page, before);
 };
@@ -94,7 +94,7 @@ const orderIdFromUrl = (page) => Number((page.url().match(/order\/(\d+)/) || [])
 // 1. 管理员（电脑）
 role = "管理员";
 let { ctx, page } = await open(DESK, "boss@example.com", "boss-pass-1234");
-await step("看板能打开", async () => { await page.waitForSelector(".board"); await shot(page, "看板"); ok("看板能打开", true); }, page);
+await step("看板能打开", async () => { await page.waitForSelector(".bcols"); await shot(page, "看板"); ok("看板能打开", true); }, page);
 await step("账号管理页面", async () => {
   await page.click("a[href='#/admin']");
   await page.waitForSelector("h1:has-text('账号管理')");
@@ -139,6 +139,28 @@ await step("账号管理页面", async () => {
   ok("删除后列表里没有了", (await page.locator(".user-row[data-login='temp09']").count()) === 0);
   ok("自己那一行没有停用和删除按钮", (await page.locator(".user-row:has-text('你自己') [data-action]").count()) === 0);
   await shot(page, "删除账号后");
+}, page);
+await step("保存 Agent 接收网址（跨域 PUT）", async () => {
+  await page.goto(WEB + "#/settings");
+  await page.waitForSelector("#whurl");
+  await page.fill("#whurl", "https://example.com/hook");
+  const t5 = await clickForToast(page, page.locator("button[data-action=save-webhook]"));
+  ok("网页上能保存接收网址", /已保存/.test(t5), t5);
+  await page.waitForSelector("button:has-text('发一条测试')");
+  await page.locator("[data-section=webhook] button:has-text('删除')").click();
+  await page.waitForSelector("button:has-text('发一条测试')", { state: "detached" });
+}, page);
+await step("自己改密码", async () => {
+  const change = async (a, b) => { await page.fill("#pw-cur", a); await page.fill("#pw-new", b); await page.click("[data-section=password] button[type=submit]"); };
+  await change("not-my-password", "boss-pass-5678");
+  await page.waitForSelector("[data-section=password] .err:not([hidden])");
+  ok("现在的密码不对会提示", /不对/.test(await page.locator("[data-section=password] .err").innerText()));
+  await change("boss-pass-1234", "boss-pass-5678");
+  await page.waitForSelector(".toast:has-text('密码已改好')");
+  await page.waitForTimeout(500);
+  await change("boss-pass-5678", "boss-pass-1234");
+  await page.waitForFunction(() => document.querySelector("#pw-cur").value === "");
+  ok("能自己改密码，改完不会被退出", (await page.locator("h1:has-text('设置')").count()) === 1);
 }, page);
 await step("令牌生成与作废", async () => {
   await page.click("a[href='#/settings']");
@@ -197,6 +219,32 @@ await step("提交完整订单", async () => {
   ok("执行状态里显示下单的具体时间", (await page.locator("ol.steps time").count()) >= 1);
   await shot(page, "订单详情");
 }, page);
+await step("草稿和照片重传", async () => {
+  await page.goto(WEB + "#/new");
+  await page.waitForSelector("h1:has-text('新建订单')");
+  await page.getByLabel("客户 *").fill("断网汽修");
+  await page.locator("input[placeholder*='5W-30']").first().fill("5W-20");
+  await page.click("button:has-text('发回公司')");
+  ok("写了规格没写数量会指出是哪一项", /第 1 项（机油 5W-20）没有填数量/.test(await page.locator(".err").innerText()));
+  await page.locator("input[type=number]").first().fill("2");
+  await page.goto(WEB + "#/"); await page.waitForSelector("h1:has-text('我的订单')");
+  await page.goto(WEB + "#/new"); await page.waitForSelector("[data-section=draft]");
+  ok("没提交的内容会留着", (await page.getByLabel("客户 *").inputValue()) === "断网汽修");
+  await page.setInputFiles("label.photo-add input[type=file]", PHOTO);
+  const block = (r) => r.abort();
+  await ctx.route("**/storage/v1/object/photos/**", block);
+  await page.click("button:has-text('发回公司')");
+  await page.waitForSelector("[data-state=photos-left]");
+  ok("照片没传上时说明订单已提交", /订单已经提交成功/.test(await text(page)));
+  await shot(page, "照片重传");
+  await ctx.unroute("**/storage/v1/object/photos/**", block);
+  await page.click("button[data-action=retry-photos]");
+  await page.waitForURL(/#\/order\/\d+$/, { timeout: 20000 });
+  await page.waitForSelector("text=货品清单");
+  ok("重传后照片都在", (await page.locator("img.photo").count()) === 1);
+  await page.goto(WEB + "#/"); await page.waitForSelector(".ocard");
+  ok("没有变成两张单", (await page.locator(".ocard:has-text('断网汽修')").count()) === 1);
+}, page);
 let cancelOrder = 0;
 await step("再下一张单（后面公司会取消）", async () => {
   await page.goto(WEB + "#/new");
@@ -234,19 +282,28 @@ await ctx.close();
 role = "公司";
 ({ ctx, page } = await open(DESK, "office2", "pass-office2"));
 await step("看板和筛选", async () => {
-  await page.waitForSelector(".board");
-  ok("新订单出现在待公司处理", /走查汽修/.test(await page.locator("section[aria-label='待公司处理']").innerText()));
-  ok("看板卡片上有下单时间", (await page.locator(".ocard time").count()) > 0);
+  await page.waitForSelector(".bcols");
+  ok("新订单出现在待公司处理", /走查汽修/.test(await page.locator(".bcol.pending").innerText()));
+  ok("看板卡片上有下单时间", (await page.locator(".bcard time").count()) > 0);
+  ok("没写地址的单在看板上有提醒", (await page.locator(".bcard .chip:has-text('没有地址')").count()) > 0);
   await shot(page, "看板");
-  await page.click(".filters button:has-text('今天要送的')");
+  await page.click("button[data-filter=today]");
   await shot(page, "筛选-今天要送");
-  await page.click(".filters button:has-text('全部订单')");
+  ok("明天要送的单不在“今天要送”里", !/走查汽修/.test(await page.locator(".bcols").innerText()));
+  await page.click("button[data-filter=open]");
+  await page.fill(".top .search input", "走查");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector("h1:has-text('搜索“走查”')");
+  ok("搜客户名能搜到订单", /走查汽修/.test(await text(page)));
+  await shot(page, "搜索");
+  await page.goto(WEB + "#/");
+  await page.waitForSelector(".bcols");
 }, page);
 await step("公司在电脑上录电话订单", async () => {
   await page.goto(WEB + "#/");
-  await page.waitForSelector(".board");
-  ok("看板上方有“新建订单”按钮", (await page.locator("a[data-action=company-new-order]").count()) === 1);
-  await page.click("a[data-action=company-new-order]");
+  await page.waitForSelector(".bcols");
+  ok("看板上方有“新建订单”按钮", (await page.locator("a[data-action=new-order]").count()) === 1);
+  await page.click("a[data-action=new-order]");
   await page.waitForSelector("h1:has-text('新建订单')");
   ok("公司下单页有“所属销售”选项", (await page.locator("#salesrep").count()) === 1);
   ok("公司下单页照片放在最后、可选", /订单照片（可选）/.test(await text(page)));
@@ -264,7 +321,7 @@ await step("公司在电脑上录电话订单", async () => {
   ok("详情里显示所属销售和录单人", /销售甲/.test(body) && /录单人/.test(body));
   await shot(page, "电话订单详情");
   await page.goto(WEB + "#/");
-  await page.waitForSelector(".board");
+  await page.waitForSelector(".bcols");
 }, page);
 await step("派单与改派", async () => {
   await page.click(`a[href='#/order/${newOrder}']`);
@@ -284,15 +341,15 @@ await step("派单与改派", async () => {
 }, page);
 await step("在看板上直接把第二张单派给老王", async () => {
   await page.goto(WEB + "#/");
-  await page.waitForSelector(".board");
+  await page.waitForSelector(".bcols");
   const sel = page.locator(`select[data-order='${cancelOrder}']`);
   ok("待处理的卡片上有派单下拉框", (await sel.count()) === 1);
   await sel.selectOption({ label: "司机老王" });
   await shot(page, "看板直接派单");
-  await page.locator(".ocard-wrap", { has: sel }).locator("button[data-action=quick-assign]").click();
-  await page.waitForFunction((id) => /已派给司机/.test(document.querySelector(`section[aria-label='已派给司机']`)?.innerText || "") &&
-    !!document.querySelector(`section[aria-label='已派给司机'] a[href='#/order/${id}']`), cancelOrder, { timeout: 10000 });
-  ok("派单后卡片移到“已派给司机”一栏", true);
+  await page.locator(".bcard", { has: sel }).locator("button[data-action=quick-assign]").click();
+  await page.waitForSelector(`.bcol.assigned a[href='#/order/${cancelOrder}']`, { timeout: 10000 });
+  ok("派单后卡片移到“已派，没出发”一栏", true);
+  ok("已派的卡片上有“改派”", (await page.locator(`[data-card='${cancelOrder}'] [data-action=reassign]`).count()) === 1);
   await page.goto(WEB + `#/order/${newOrder}`);
   await page.waitForSelector("text=修改与通知记录");
 }, page);
@@ -316,7 +373,7 @@ await step("公司改单", async () => {
 await step("手机宽度下的看板", async () => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(WEB + "#/");
-  await page.waitForSelector(".board");
+  await page.waitForSelector(".bcols");
   await shot(page, "看板-手机宽度");
   await page.setViewportSize({ width: 1360, height: 900 });
 }, page);
@@ -374,8 +431,11 @@ await step("现场改单", async () => {
   ok("司机不写原因会提示", /原因/.test(await page.locator(".err").innerText()));
   await page.click(".chip-btn:has-text('客户少要了')");
   ok("点常用原因会填进原因框", (await page.inputValue("#reason")) === "客户少要了");
-  await page.click("button:has-text('加一项货品')");
-  await page.locator(".card select").last().selectOption("rim");
+  await page.locator("input.qtyin").first().fill("");
+  await page.click("button:has-text('保存修改')");
+  ok("数量空着不会被当成 0", /数量是空的/.test(await page.locator(".err").innerText()));
+  await page.locator("input.qtyin").first().fill("9");
+  await page.click("button[data-add=rim]");
   await page.locator(".card input[type=number]").last().fill("4");
   await page.fill("#reason", "客户少要了，另加 4 个轮毂");
   await shot(page, "现场改单");
@@ -405,6 +465,42 @@ await step("签收与送达", async () => {
   ok("送达后不再显示操作按钮", (await page.locator("[data-action]").count()) === 0);
   await shot(page, "已送达");
 }, page);
+await step("公司撤回送达，司机重新送", async () => {
+  const c = await open(DESK, "office2", "pass-office2");
+  const pg = c.page;
+  await pg.goto(WEB + `#/order/${newOrder}`);
+  await pg.waitForSelector("a[data-action=undo]");
+  ok("已送达的单，公司有“修改订单”和“撤回送达”", (await pg.locator("a:has-text('修改订单')").count()) === 1);
+  await pg.click("a:has-text('修改订单')");
+  await pg.waitForSelector("text=这张单已经送达");
+  await pg.locator("label:has-text('备注') textarea").fill("后门卸货，客户要发票");
+  await pg.click(".chip-btn:has-text('客户要求')");
+  await pg.click("button:has-text('保存修改')");
+  await pg.waitForSelector("text=货品清单");
+  ok("公司改了已送达的单，状态还是已送达", /客户要发票/.test(await text(pg)) && /已送达/.test(await text(pg)));
+  await pg.click("a[data-action=undo]");
+  await pg.waitForSelector("button[data-action=confirm-undo]");
+  await pg.click("button[data-action=confirm-undo]");
+  ok("撤回送达要写原因", /原因/.test(await pg.locator(".err").innerText()));
+  await pg.click(".chip-btn:has-text('签收照片不对')");
+  await shot(pg, "公司撤回送达");
+  await pg.click("button[data-action=confirm-undo]");
+  await pg.waitForSelector("[data-state=undone]");
+  ok("撤回后旧签收照片标着已作废", (await pg.locator("img.voided").count()) === 1);
+  ok("撤回后公司能改派、能取消", (await pg.locator("#drv").count()) === 1 && (await pg.locator("a[data-action=cancel]").count()) === 1);
+  await shot(pg, "公司撤回后");
+  await c.ctx.close();
+  await page.goto(WEB + "#/");
+  await page.goto(WEB + `#/order/${newOrder}`);
+  await page.waitForSelector("[data-state=undone]");
+  ok("司机看到撤回原因，要重新拍照", /签收照片不对/.test(await text(page)) && (await page.locator("[data-action=photo-deliver]").count()) === 1);
+  await shot(page, "被撤回的送货单");
+  await page.click("button[data-action=start]");
+  await page.waitForSelector("button[data-action=start]", { state: "detached" });
+  await page.setInputFiles("label[data-action=photo-deliver] input[type=file]", PHOTO);
+  await page.waitForSelector("[data-state=delivered]", { timeout: 20000 });
+  ok("重新拍照后再次送达", true);
+}, page);
 await step("司机切换西班牙语", async () => {
   await page.click("a[href='#/settings']");
   await page.selectOption("#langsel", "es");
@@ -421,7 +517,7 @@ await ctx.close();
 role = "公司";
 ({ ctx, page } = await open(DESK, "office2", "pass-office2"));
 await step("处理送货问题", async () => {
-  await page.click(".filters button:has-text('送货有问题的')");
+  await page.click("button[data-filter=issue]");
   await shot(page, "筛选-送货有问题");
   await page.goto(WEB + `#/order/${newOrder}`);
   await page.waitForSelector("text=修改与通知记录");
@@ -450,18 +546,21 @@ await step("取消订单", async () => {
   ok("取消后不再显示修改、派单、取消按钮", (await page.locator("a:has-text('修改订单'), #drv, a[data-action=cancel]").count()) === 0);
   await shot(page, "取消后详情");
   await page.goto(WEB + "#/");
-  await page.waitForSelector(".board");
-  ok("已取消的单不在看板的四栏里", !/要取消的汽修/.test(await page.locator(".board").innerText()));
-  await page.click(".filters button:has-text('已取消的')");
-  ok("“已取消的”筛选里能看到", /要取消的汽修/.test(await page.locator(".board").innerText()));
+  await page.waitForSelector(".bcols");
+  ok("已取消的单不在看板上", !/要取消的汽修/.test(await page.locator(".bcols").innerText()));
+  await page.click("a[href='#/history']");
+  await page.waitForSelector("h1:has-text('全部订单')");
+  await page.click(".filterbar a:has-text('已取消')");
+  await page.waitForSelector(".filterbar a[aria-current=page]:has-text('已取消')");
+  ok("“查以前的订单”里能看到已取消的", /要取消的汽修/.test(await text(page)));
   await shot(page, "筛选-已取消");
 }, page);
 await step("留言板：公司发公告、回复销售", async () => {
   await page.goto(WEB + "#/");
   await page.waitForSelector("[data-section=announcement-bar]");
-  ok("看板上方有公告条和发公告按钮", (await page.locator("[data-section=announcement-bar] a:has-text('发公告')").count()) === 1);
+  ok("看板上方有公告条和发公告按钮", (await page.locator("[data-section=announcement-bar] > a").last().innerText()).includes("公告"));
   ok("顶栏有留言按钮", (await page.locator(".top a[href='#/messages']").count()) === 1);
-  await page.click("[data-section=announcement-bar] a:has-text('发公告')");
+  await page.locator("[data-section=announcement-bar] > a").last().click();
   await page.waitForSelector("#msg-input");
   await page.fill("#msg-input", "走查公告：圣诞节 25、26 日不送货");
   const t1 = await clickForToast(page, page.locator("form.composer button[type=submit]"));
@@ -505,6 +604,7 @@ await step("看通知和最终结果", async () => {
   ok("收到司机改单通知", /被司机/.test(body));
   ok("收到送货问题通知", /送货有问题/.test(body));
   ok("收到已送达通知", /已送达/.test(body));
+  ok("收到撤回送达通知", /送达已被公司/.test(body));
   ok("收到取消通知", /已被公司[\s\S]*取消/.test(body));
   ok("收到公司替自己接的电话订单通知", /电话订单汽修/.test(body));
   ok("没有收到“已改派”这种司机才需要的通知", !/改派给其他司机/.test(body));
@@ -537,13 +637,13 @@ await ctx.close();
 role = "管理员角色";
 ({ ctx, page } = await open(DESK, "admin02", "pass-admin02"));
 await step("管理员角色只能看订单", async () => {
-  await page.waitForSelector(".board");
+  await page.waitForSelector(".bcols");
   ok("管理员看到全部订单的看板和提示", /不能|need a company/.test(await text(page)) || /派单、改单、取消要用公司账号/.test(await text(page)));
   ok("管理员的看板卡片上没有派单下拉框", (await page.locator("select[data-order]").count()) === 0);
   await shot(page, "看板只读");
   await page.goto(WEB + `#/order/${newOrder}`);
   await page.waitForSelector("text=修改与通知记录");
-  ok("管理员打开订单没有修改、派单、取消按钮", (await page.locator("a:has-text('修改订单'), #drv, a[data-action=cancel]").count()) === 0);
+  ok("管理员打开订单没有修改、派单、取消按钮", (await page.locator("a:has-text('修改订单'), #drv, a[data-action=cancel], a[data-action=undo]").count()) === 0);
   ok("顶部有账号管理入口", (await page.locator("a[href='#/admin']").count()) === 1);
   await shot(page, "订单只读");
 }, page);

@@ -1,4 +1,4 @@
-# 每次推送到 main：先跑权限测试，通过后部署数据库、接口和网页
+# 每次推送到 main：先跑权限测试和三方完整流程，全部通过后才部署数据库、接口和网页
 name: 测试并部署
 
 on:
@@ -39,9 +39,16 @@ jobs:
           tests/run_local.sh 2>&1 | tee test.log
           grep -q ALL_TESTS_PASSED test.log
 
+  e2e:
+    name: 端到端测试
+    needs: test
+    permissions:
+      contents: write
+    uses: ./.github/workflows/e2e.yml
+
   backend:
     name: 部署数据库和接口
-    needs: test
+    needs: [test, e2e]
     runs-on: ubuntu-latest
     env:
       SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
@@ -103,6 +110,11 @@ jobs:
             loginDomain: "users.order-hub.app",
           };
           EOF
+          # 文件名带上版本号，更新后浏览器不会拿新旧混在一起的文件
+          v=${GITHUB_SHA::8}
+          sed -i "s#\"app.css\"#\"app.css?v=$v\"#; s#\"config.js\"#\"config.js?v=$v\"#; s#\"app.js\"#\"app.js?v=$v\"#" web/index.html
+          sed -i "s#\"./i18n.js\"#\"./i18n.js?v=$v\"#" web/app.js
+          grep -c "?v=$v" web/index.html web/app.js
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
@@ -119,15 +131,20 @@ jobs:
     steps:
       - name: 网页、接口和权限
         run: |
+          # 任何一项不对，最后都会报错（以前前几项失败时也显示成功）
+          bad=0
+          check() { if [ "$2" = "$3" ]; then echo "通过：$1"; else echo "::error::线上检查没通过：$1（期望 $2，实际 $3）"; bad=1; fi; }
           site="https://looktar.github.io/order-hub/"
-          for i in $(seq 1 12); do [ "$(curl -s -o /dev/null -w '%{http_code}' "$site")" = "200" ] && break; sleep 10; done
-          [ "$(curl -s -o /dev/null -w '%{http_code}' "$site")" = "200" ] && echo "通过：网页能打开"
-          key=$(curl -sf "${site}config.js" | grep -o 'supabaseAnonKey: "[^"]*"' | cut -d'"' -f2)
-          [ -n "$key" ] && echo "通过：网页配置已生成"
+          status() { curl -s -o /dev/null -w '%{http_code}' "$@" || true; }
+          for i in $(seq 1 12); do [ "$(status "$site")" = "200" ] && break; sleep 10; done
+          check "网页能打开" 200 "$(status "$site")"
+          key=$(curl -sf "${site}config.js" | grep -o 'supabaseAnonKey: "[^"]*"' | cut -d'"' -f2 || true)
+          check "网页配置已生成" yes "$([ -n "$key" ] && echo yes || echo no)"
           api="https://$PROJECT_REF.supabase.co/functions/v1/api"
-          curl -sf "$api" | grep -q "订单协作系统" && echo "通过：Agent 接口在线"
-          [ "$(curl -s -o /dev/null -w '%{http_code}' "$api/orders" -H 'Authorization: Bearer oh_invalid')" = "401" ] && echo "通过：错误令牌被拒绝"
-          code=$(curl -s -o /dev/null -w '%{http_code}' "https://$PROJECT_REF.supabase.co/rest/v1/orders" -H "apikey: $key")
-          [ "$code" != "200" ] && echo "通过：未登录读不到订单（$code）"
-          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "https://$PROJECT_REF.supabase.co/auth/v1/signup" -H "apikey: $key" -H "Content-Type: application/json" -d '{"email":"probe-'$RANDOM'@example.com","password":"probe-pass-123456"}')
-          [ "$code" != "200" ] && echo "通过：自助注册已关闭（$code）"
+          check "Agent 接口在线" yes "$(curl -sf "$api" | grep -q "订单协作系统" && echo yes || echo no)"
+          check "错误令牌被拒绝" 401 "$(status "$api/orders" -H 'Authorization: Bearer oh_invalid')"
+          check "网页能跨域保存（PUT）" yes "$(curl -s -i -X OPTIONS "$api/webhook" -H 'Origin: https://looktar.github.io' -H 'Access-Control-Request-Method: PUT' | grep -i '^access-control-allow-methods' | grep -q PUT && echo yes || echo no)"
+          refused() { case "$1" in 4??) echo yes;; *) echo "no（$1）";; esac; }
+          check "未登录读不到订单" yes "$(refused "$(status "https://$PROJECT_REF.supabase.co/rest/v1/orders" -H "apikey: $key")")"
+          check "自助注册已关闭" yes "$(refused "$(status -X POST "https://$PROJECT_REF.supabase.co/auth/v1/signup" -H "apikey: $key" -H "Content-Type: application/json" -d '{"email":"probe-'$RANDOM'@example.com","password":"probe-pass-123456"}')")"
+          exit $bad

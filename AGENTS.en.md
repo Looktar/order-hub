@@ -74,6 +74,7 @@ Each notification has `type`, `order_id` and a one-sentence `summary` in the use
 | delivered | Delivered | Company + that order's sales rep |
 | issue | The driver reported a delivery problem | Company + that order's sales rep |
 | issue_resolved | The company resolved the problem | That order's sales rep + driver |
+| undelivered | The company undid a delivery; the order is back with the driver | Company + that order's sales rep + that driver |
 | cancelled | The company cancelled the order | That order's sales rep + driver (if assigned) |
 | announcement | The company posted a notice (`message_id` is set) | Everyone |
 | message | Someone left you a message on the message board (`message_id` is set) | From a sales rep or driver → all company accounts; company reply → only that one person |
@@ -160,15 +161,17 @@ Check the wording with your user before you leave a message for them. Messages c
 ## 5. Reading orders
 
 ```bash
-# orders I can see; filter by status: pending / assigned / delivering / delivered
-curl -s "$API/orders?status=pending" -H "Authorization: Bearer $TOKEN"
+# orders I can see; filter by status: open (everything not finished) / pending / assigned / delivering / delivered / cancelled
+curl -s "$API/orders?status=open" -H "Authorization: Bearer $TOKEN"
+# search by customer, order number, address, recipient, spec, driver or sales rep
+curl -s -G "$API/orders" --data-urlencode "q=Main Street" -H "Authorization: Bearer $TOKEN"
 # everything about one order: items, change log, photos, timeline
 curl -s "$API/orders/12" -H "Authorization: Bearer $TOKEN"
 # view a photo: returns a link valid for 10 minutes
 curl -s "$API/photos/5" -H "Authorization: Bearer $TOKEN"
 ```
 
-Statuses: `pending` (waiting for the company) → `assigned` (assigned to a driver) → `delivering` (out for delivery) → `delivered`. The company can also cancel an undelivered order: its status becomes `cancelled` and `cancel_reason` holds the reason. Nothing can be done to a cancelled order after that.
+Statuses: `pending` (waiting for the company) → `assigned` (assigned to a driver) → `delivering` (out for delivery) → `delivered`. The company can also cancel an undelivered order: its status becomes `cancelled` and `cancel_reason` holds the reason. Nothing can be done to a cancelled order after that. The company can change a delivered order, or undo its delivery: the status goes back to `assigned` and the old delivery photo gets `voided: true`.
 `modified_by` is set when the company or the driver changed the order; `has_issue` is true when there is a delivery problem.
 For each item, `original_qty` is what the sales rep first entered and `qty` is the current quantity.
 Timestamps (UTC, ISO format): `created_at` ordered, `assigned_at` assigned, `started_at` driver left, `delivered_at` delivered, `cancelled_at` cancelled, `updated_at` last change.
@@ -192,6 +195,10 @@ curl -s -X POST "$API/orders" -H "Authorization: Bearer $TOKEN" -H "X-Agent-Name
   }'
 # returns {"id": 13, ...}
 ```
+
+**Avoid duplicate orders.** Send a key you generate with every submission: the header `Idempotency-Key: <any unique string>` (or `client_key` in the body). If the request times out and you don't know whether it worked, **send exactly the same request again with the same key**: if it already went through you get the original order back (`"duplicate": true`) and no second order is created. Without a key, an identical order submitted within 5 minutes returns 409 `duplicate_suspected` with the original order's `id`. Tell your user the order already exists; only if they really want two, submit again with `"force": true`.
+
+`qty` must be a number greater than 0 (put the unit in `unit`, not "10 cases"), and `due_date` must look like `2026-12-31`. When your user says "tomorrow", you work out the date.
 
 `category` must be `oil` (engine oil), `oil_filter`, `tire` or `rim`.
 
@@ -222,7 +229,11 @@ curl -s "$API/sales" -H "Authorization: Bearer $TOKEN"
 curl -s -X POST "$API/orders" -H "Authorization: Bearer $TOKEN" -H "X-Agent-Name: Codex" \
   -H "Content-Type: application/json" -d '{"customer": "Main Street Auto", "sales_name": "Ana", "items": [{"category": "oil", "spec": "5W-30", "qty": 6, "unit": "cases"}]}'
 # change an order (reason required): see section 9
-# cancel an order (reason required; delivered orders can't be cancelled)
+# undo a delivery (reason required): marked by mistake, wrong place, wrong photo. The order goes back to the driver
+# (you can also change the driver), who must upload a new delivery photo before confirming again
+curl -s -X POST "$API/orders/13/undo-delivery" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"reason": "delivered to the wrong place"}'
+# cancel an order (reason required; for a delivered order, undo the delivery first)
 curl -s -X POST "$API/orders/13/cancel" -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" -d '{"reason": "customer no longer wants it"}'
 # after a delivery problem is sorted out
@@ -230,7 +241,7 @@ curl -s -X POST "$API/orders/13/issue/resolve" -H "Authorization: Bearer $TOKEN"
   -H "Content-Type: application/json" -d '{"note": "rescheduled for tomorrow"}'
 ```
 
-An order can be moved to another driver until that driver has left. Delivered orders cannot be changed.
+An order can be moved to another driver until that driver has left. The company can also change a delivered order (this only corrects the record; the driver is not notified). If it has to be delivered again, undo the delivery.
 
 ## 8. Driver's agent
 
@@ -284,6 +295,7 @@ The response is `{"error": "message in the user's language", "code": "error_code
 | 401 | The token is invalid or revoked; ask your user to create a new one on the website |
 | 403 | Your role can't do this, or the order's status doesn't allow it |
 | 404 | The order doesn't exist, or you're not allowed to see it |
+| 409 | This order was already submitted; `id` is the original order (see section 6) |
 
 Don't try to work around a 403. Tell your user why it was refused.
 

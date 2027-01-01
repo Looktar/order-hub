@@ -126,7 +126,47 @@ curl -sf -X POST "$FN/orders/$O1/photos?kind=signoff" -H "Authorization: Bearer 
 call "$D1" POST /orders/$O1/delivered > /dev/null
 expect "订单 1 已送达" "delivered" "$(call "$SA" GET /orders/$O1 | jq -r .status)"
 expect "销售甲收到已送达通知" "1" "$(call "$SA" GET /notifications | jq '[.[] | select(.type=="delivered")] | length')"
-expect "已送达后不能再改" "400" "$(code "$C1" POST /orders/$O1/changes "{\"reason\":\"x\",\"items\":[{\"id\":$ITEM_OIL,\"qty\":1}]}")"
+expect "已送达后销售和司机不能改" "403 403" "$(code "$SA" POST /orders/$O1/changes "{\"reason\":\"x\",\"items\":[{\"id\":$ITEM_OIL,\"qty\":1}]}") $(code "$D1" POST /orders/$O1/changes "{\"reason\":\"x\",\"items\":[{\"id\":$ITEM_OIL,\"qty\":1}]}")"
+
+# ---------- 公司修改已送达的订单、撤回送达 ----------
+AGENT=公司Agent
+for t in "$SA" "$C2" "$D1"; do call "$t" POST /notifications/read '{}' > /dev/null; done
+call "$C1" POST /orders/$O1/changes "{\"reason\":\"司机报错数量\",\"items\":[{\"id\":$ITEM_OIL,\"qty\":7}]}" > /dev/null
+expect "公司能改已送达的订单，状态不变" "delivered 7" "$(call "$C1" GET /orders/$O1 | jq -r "\"\(.status) \(.items[] | select(.id==$ITEM_OIL) | .qty)\"")"
+expect "改已送达的订单：销售甲收到，司机收不到" "1 0" "$(n_mod "$SA") $(n_mod "$D1")"
+expect "撤回送达不写原因被拒" "undo_reason_required" "$(call "$C1" POST /orders/$O1/undo-delivery '{}' | jq -r .code)"
+expect "司机不能撤回送达" "403" "$(code "$D1" POST /orders/$O1/undo-delivery '{"reason":"x"}')"
+expect "公司撤回送达" "200" "$(code "$C1" POST /orders/$O1/undo-delivery '{"reason":"送错地方了"}')"
+expect "撤回后回到已派给司机，旧签收照片作废" "assigned null true" "$(call "$C1" GET /orders/$O1 | jq -r '"\(.status) \(.delivered_at) \([.photos[] | select(.kind=="signoff")][0].voided)"')"
+n_undo() { call "$1" GET /notifications | jq "[.[] | select(.type==\"undelivered\" and .order_id==$O1)] | length"; }
+expect "撤回通知：销售甲、公司二、司机老王收到，别人收不到" "1 1 1 0 0" "$(n_undo "$SA") $(n_undo "$C2") $(n_undo "$D1") $(n_undo "$SB") $(n_undo "$D2")"
+AGENT=Codex
+expect "撤回后没有新签收照片不能送达" "need_signoff_photo" "$(call "$D1" POST /orders/$O1/delivered | jq -r .code)"
+call "$D1" POST /orders/$O1/start > /dev/null
+curl -sf -X POST "$FN/orders/$O1/photos?kind=signoff" -H "Authorization: Bearer $D1" -H "Content-Type: image/jpeg" --data-binary @/tmp/p.jpg > /dev/null
+call "$D1" POST /orders/$O1/delivered > /dev/null
+expect "重新送达" "delivered" "$(call "$SA" GET /orders/$O1 | jq -r .status)"
+
+# ---------- 防重复提交、内容检查、搜索 ----------
+AGENT=Muse
+DUP='{"customer":"重试客户","items":[{"category":"oil","spec":"0W-20","qty":3,"unit":"箱"}]}'
+K1=$(call "$SB" POST /orders "$DUP" | jq -r .id)
+expect "5 分钟内再提交一样的单：不建单，告诉原单号" "duplicate_suspected $K1" "$(call "$SB" POST /orders "$DUP" | jq -r '"\(.code) \(.id)"')"
+idem() { curl -s -X POST "$FN/orders" -H "Authorization: Bearer $SB" -H "Content-Type: application/json" -H "Idempotency-Key: retry-1" -d "$1"; }
+K2=$(idem '{"customer":"带编号","items":[{"category":"oil","qty":1}]}' | jq -r .id)
+expect "带编号重试：返回同一张单" "$K2 true" "$(idem '{"customer":"带编号","items":[{"category":"oil","qty":1}]}' | jq -r '"\(.id) \(.duplicate)"')"
+expect "带编号但内容变了" "duplicate_changed" "$(idem '{"customer":"带编号","items":[{"category":"oil","qty":9}]}' | jq -r .code)"
+bad() { call "$SB" POST /orders "$1" | jq -r .code; }
+expect "数量写成 10箱" "qty_invalid" "$(bad '{"customer":"x","items":[{"category":"oil","qty":"10箱"}]}')"
+expect "品类写错" "category_invalid" "$(bad '{"customer":"x","items":[{"category":"机油","qty":1}]}')"
+expect "日期写成 tomorrow" "date_invalid" "$(bad '{"customer":"x","due_date":"tomorrow","items":[{"category":"oil","qty":1}]}')"
+expect "货品不是列表" "items_array" "$(bad '{"customer":"x","items":"机油"}')"
+expect "请求内容不是对象" "bad_json" "$(bad '[]')"
+expect "状态写错" "status_invalid" "$(call "$SB" GET '/orders?status=foo' | jq -r .code)"
+expect "按规格搜" "$K1" "$(call "$SB" GET '/orders?q=0w-20&status=open' | jq -r '[.[].id] | join(",")')"
+expect "搜不到别人的单" "0" "$(call "$SB" GET '/orders?q=PH-3614' | jq length)"
+for k in $K1 $K2; do call "$C1" POST /orders/$k/cancel '{"reason":"测试单"}' > /dev/null; done
+expect "网页保存接收网址用的 PUT 允许跨域" "true" "$(curl -s -i -X OPTIONS "$FN/webhook" -H 'Origin: https://looktar.github.io' -H 'Access-Control-Request-Method: PUT' -H 'Access-Control-Request-Headers: authorization,content-type,x-lang' | grep -i 'access-control-allow-methods' | grep -q PUT && echo true)"
 
 # ---------- 取消订单 ----------
 AGENT=公司Agent

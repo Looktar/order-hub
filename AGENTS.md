@@ -72,6 +72,7 @@ curl -s -X POST "$API/notifications/read" -H "Authorization: Bearer $TOKEN" \
 | delivered | 已送达 | 公司 + 该单销售 |
 | issue | 司机报告送货问题 | 公司 + 该单销售 |
 | issue_resolved | 公司处理完送货问题 | 该单销售 + 司机 |
+| undelivered | 公司撤回了送达，订单回到已派给司机 | 公司 + 该单销售 + 该司机 |
 | cancelled | 公司取消了订单 | 该单销售 + 司机（已派单时） |
 | announcement | 公司发了公告（`message_id` 不为空） | 所有人 |
 | message | 留言板上有人给你留言（`message_id` 不为空） | 销售、司机留言 → 全体公司；公司回复 → 只有那一个人 |
@@ -158,15 +159,17 @@ curl -s -X POST "$API/messages/read" -H "Authorization: Bearer $TOKEN" -H "Conte
 ## 5. 读取订单
 
 ```bash
-# 我能看到的订单列表，可按状态筛选：pending / assigned / delivering / delivered
-curl -s "$API/orders?status=pending" -H "Authorization: Bearer $TOKEN"
+# 我能看到的订单列表，可按状态筛选：open（所有没结束的）/ pending / assigned / delivering / delivered / cancelled
+curl -s "$API/orders?status=open" -H "Authorization: Bearer $TOKEN"
+# 搜索：客户、单号、地址、收货人、规格、司机、销售（中文要做 URL 编码）
+curl -s -G "$API/orders" --data-urlencode "q=某某汽修" -H "Authorization: Bearer $TOKEN"
 # 一张订单的全部内容：货品、修改记录、照片、时间线
 curl -s "$API/orders/12" -H "Authorization: Bearer $TOKEN"
 # 看照片：返回 10 分钟有效的链接
 curl -s "$API/photos/5" -H "Authorization: Bearer $TOKEN"
 ```
 
-订单状态：`pending` 待公司处理 → `assigned` 已派给司机 → `delivering` 送货中 → `delivered` 已送达。公司也可以把没送达的订单取消，状态变成 `cancelled`（已取消），`cancel_reason` 是原因；已取消的订单不能再做任何操作。
+订单状态：`pending` 待公司处理 → `assigned` 已派给司机 → `delivering` 送货中 → `delivered` 已送达。公司也可以把没送达的订单取消，状态变成 `cancelled`（已取消），`cancel_reason` 是原因；已取消的订单不能再做任何操作。已送达的订单，公司可以修改，也可以撤回送达：撤回后状态回到 `assigned`，原来的签收照片 `voided` 变成 true（作废）。
 `modified_by` 不为空表示订单被公司或司机改过；`has_issue` 为 true 表示有送货问题。
 货品里的 `original_qty` 是销售最初填的数量，`qty` 是当前数量。
 时间（UTC，ISO 格式）：`created_at` 下单、`assigned_at` 派单、`started_at` 司机出发、`delivered_at` 送达、`cancelled_at` 取消、`updated_at` 最近一次变动。
@@ -190,6 +193,10 @@ curl -s -X POST "$API/orders" -H "Authorization: Bearer $TOKEN" -H "X-Agent-Name
   }'
 # 返回 {"id": 13, ...}
 ```
+
+**防止重复下单。** 每次提交请带一个自己生成的编号：请求头 `Idempotency-Key: <任意唯一字符串>`（或在内容里写 `client_key`）。网络超时、不确定有没有成功时，**用同一个编号原样再发一次**：已经成功的会返回原来那张单（`"duplicate": true`），不会多建一张。没带编号时，5 分钟内提交内容完全一样的订单会返回 409 `duplicate_suspected` 和原单号 `id`；这时先告诉用户已经有这张单，用户确实要两张一样的，再加 `"force": true` 提交。
+
+`qty` 填大于 0 的数字（单位写在 `unit` 里，不要写成 "10箱"），`due_date` 写成 `2026-12-31` 这样。用户说"明天"时，由你换算成日期。
 
 `category` 只能是 `oil`（机油）、`oil_filter`（机油滤芯）、`tire`（轮胎）、`rim`（轮毂）。
 
@@ -219,7 +226,10 @@ curl -s "$API/sales" -H "Authorization: Bearer $TOKEN"
 curl -s -X POST "$API/orders" -H "Authorization: Bearer $TOKEN" -H "X-Agent-Name: Codex" \
   -H "Content-Type: application/json" -d '{"customer": "某某汽修", "sales_name": "销售甲", "items": [{"category": "oil", "spec": "5W-30", "qty": 6, "unit": "箱"}]}'
 # 修改订单（必须写原因），写法见第 9 节
-# 取消订单（必须写原因；已送达的不能取消）
+# 撤回送达（必须写原因）：司机点错了、送错地方、签收照片不对时用。订单回到已派给司机，可以改派；司机要重新上传签收照片才能再次确认送达
+curl -s -X POST "$API/orders/13/undo-delivery" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"reason": "送错地方了"}'
+# 取消订单（必须写原因；已送达的要先撤回送达）
 curl -s -X POST "$API/orders/13/cancel" -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" -d '{"reason": "客户不要了"}'
 # 送货问题处理完后
@@ -227,7 +237,7 @@ curl -s -X POST "$API/orders/13/issue/resolve" -H "Authorization: Bearer $TOKEN"
   -H "Content-Type: application/json" -d '{"note": "已改约明天送"}'
 ```
 
-已派单但司机还没出发的订单可以改派；已送达的订单不能再改。
+已派单但司机还没出发的订单可以改派。已送达的订单公司也能修改（只改记录，司机不会收到通知）；需要司机重新送时，用撤回送达。
 
 ## 8. 司机的 Agent
 
@@ -281,6 +291,7 @@ curl -s -X POST "$API/orders/13/changes" -H "Authorization: Bearer $TOKEN" -H "X
 | 401 | 令牌无效或已作废，请用户在网页上重新生成 |
 | 403 | 你的角色不能做这件事，或者订单状态不允许 |
 | 404 | 订单不存在，或者你无权查看 |
+| 409 | 这张单已经提交过了，`id` 是原来的单号（见第 6 节） |
 
 不要为了绕过 403 去换别的方法，直接把原因告诉用户。
 

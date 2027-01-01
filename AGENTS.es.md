@@ -74,6 +74,7 @@ Cada notificación tiene `type`, `order_id` y una frase `summary` en el idioma d
 | delivered | Entregado | Empresa + el vendedor de ese pedido |
 | issue | El conductor reportó un problema de entrega | Empresa + el vendedor de ese pedido |
 | issue_resolved | La empresa resolvió el problema | El vendedor de ese pedido + el conductor |
+| undelivered | La empresa anuló una entrega; el pedido vuelve al conductor | La empresa + el vendedor de ese pedido + ese conductor |
 | cancelled | La empresa canceló el pedido | El vendedor de ese pedido + el conductor (si ya estaba asignado) |
 | announcement | La empresa publicó un aviso (`message_id` no está vacío) | Todos |
 | message | Alguien te dejó un mensaje en el tablón (`message_id` no está vacío) | De un vendedor o conductor → todas las cuentas de la empresa; respuesta de la empresa → solo esa persona |
@@ -160,15 +161,17 @@ Confirma el texto con tu usuario antes de dejar un mensaje por él. Máximo 2000
 ## 5. Consultar pedidos
 
 ```bash
-# pedidos que puedo ver; filtrar por estado: pending / assigned / delivering / delivered
-curl -s "$API/orders?status=pending" -H "Authorization: Bearer $TOKEN"
+# pedidos que puedo ver; filtrar por estado: open (todos los no terminados) / pending / assigned / delivering / delivered / cancelled
+curl -s "$API/orders?status=open" -H "Authorization: Bearer $TOKEN"
+# buscar por cliente, número, dirección, contacto, especificación, conductor o vendedor
+curl -s -G "$API/orders" --data-urlencode "q=Taller Sol" -H "Authorization: Bearer $TOKEN"
 # todo sobre un pedido: artículos, historial de cambios, fotos, línea de tiempo
 curl -s "$API/orders/12" -H "Authorization: Bearer $TOKEN"
 # ver una foto: devuelve un enlace válido por 10 minutos
 curl -s "$API/photos/5" -H "Authorization: Bearer $TOKEN"
 ```
 
-Estados: `pending` (pendiente de la empresa) → `assigned` (asignado a un conductor) → `delivering` (en reparto) → `delivered` (entregado). La empresa también puede cancelar un pedido no entregado: el estado pasa a `cancelled` y `cancel_reason` guarda el motivo. Después ya no se puede hacer nada con ese pedido.
+Estados: `pending` (pendiente de la empresa) → `assigned` (asignado a un conductor) → `delivering` (en reparto) → `delivered` (entregado). La empresa también puede cancelar un pedido no entregado: el estado pasa a `cancelled` y `cancel_reason` guarda el motivo. Después ya no se puede hacer nada con ese pedido. La empresa puede modificar un pedido entregado o anular su entrega: el estado vuelve a `assigned` y la foto de entrega anterior queda con `voided: true`.
 `modified_by` tiene valor cuando la empresa o el conductor modificaron el pedido; `has_issue` es true cuando hay un problema de entrega.
 En cada artículo, `original_qty` es lo que el vendedor escribió al principio y `qty` es la cantidad actual.
 Fechas (UTC, formato ISO): `created_at` pedido, `assigned_at` asignado, `started_at` salida del conductor, `delivered_at` entregado, `cancelled_at` cancelado, `updated_at` último cambio.
@@ -192,6 +195,10 @@ curl -s -X POST "$API/orders" -H "Authorization: Bearer $TOKEN" -H "X-Agent-Name
   }'
 # devuelve {"id": 13, ...}
 ```
+
+**Evita pedidos duplicados.** Envía con cada pedido una clave generada por ti: la cabecera `Idempotency-Key: <cualquier texto único>` (o `client_key` en el cuerpo). Si la solicitud se corta y no sabes si funcionó, **repite exactamente la misma solicitud con la misma clave**: si ya se había enviado, recibes el pedido original (`"duplicate": true`) y no se crea otro. Sin clave, un pedido idéntico enviado en menos de 5 minutos devuelve 409 `duplicate_suspected` con el `id` del original. Dile a tu usuario que ese pedido ya existe; solo si de verdad quiere dos, envíalo de nuevo con `"force": true`.
+
+`qty` debe ser un número mayor que 0 (la unidad va en `unit`, no "10 cajas") y `due_date` debe tener el formato `2026-12-31`. Si tu usuario dice "mañana", calcula tú la fecha.
 
 `category` debe ser `oil` (aceite de motor), `oil_filter` (filtro de aceite), `tire` (neumático) o `rim` (rin).
 
@@ -222,7 +229,11 @@ curl -s "$API/sales" -H "Authorization: Bearer $TOKEN"
 curl -s -X POST "$API/orders" -H "Authorization: Bearer $TOKEN" -H "X-Agent-Name: Codex" \
   -H "Content-Type: application/json" -d '{"customer": "Taller Mecánico Sol", "sales_name": "Ana", "items": [{"category": "oil", "spec": "5W-30", "qty": 6, "unit": "cajas"}]}'
 # modificar un pedido (motivo obligatorio): ver la sección 9
-# cancelar un pedido (motivo obligatorio; los entregados no se pueden cancelar)
+# anular una entrega (motivo obligatorio): marcada por error, lugar equivocado, foto incorrecta. El pedido vuelve al conductor
+# (también puedes cambiarlo), que debe subir otra foto de entrega antes de confirmar de nuevo
+curl -s -X POST "$API/orders/13/undo-delivery" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"reason": "se entregó en el lugar equivocado"}'
+# cancelar un pedido (motivo obligatorio; si ya se entregó, primero anula la entrega)
 curl -s -X POST "$API/orders/13/cancel" -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" -d '{"reason": "el cliente ya no lo quiere"}'
 # cuando se resuelva un problema de entrega
@@ -230,7 +241,7 @@ curl -s -X POST "$API/orders/13/issue/resolve" -H "Authorization: Bearer $TOKEN"
   -H "Content-Type: application/json" -d '{"note": "se reprogramó para mañana"}'
 ```
 
-Un pedido se puede pasar a otro conductor mientras el conductor asignado no haya salido. Los pedidos entregados no se pueden modificar.
+Un pedido se puede pasar a otro conductor mientras el conductor asignado no haya salido. La empresa también puede modificar un pedido entregado (solo corrige el registro; no se avisa al conductor). Si hay que entregarlo otra vez, anula la entrega.
 
 ## 8. Agente del conductor
 
@@ -284,6 +295,7 @@ La respuesta es `{"error": "mensaje en el idioma del usuario", "code": "codigo_d
 | 401 | El token no es válido o fue revocado; pide a tu usuario que cree uno nuevo en el sitio web |
 | 403 | Tu rol no puede hacer esto, o el estado del pedido no lo permite |
 | 404 | El pedido no existe, o no tienes permiso para verlo |
+| 409 | Este pedido ya se había enviado; `id` es el original (ver la sección 6) |
 
 No intentes rodear un 403. Explícale a tu usuario por qué se rechazó.
 

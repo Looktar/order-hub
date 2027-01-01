@@ -351,5 +351,114 @@ set role authenticated;
 select t.as_user('00000000-0000-0000-0000-00000000a001');
 select t.ok((select count(*) from public.my_notifications(true, 50, null) where message_id is not null) = 2, '销售甲的通知里有公告和公司的回复');
 select t.ok(public.mark_messages_read() = 2, '销售甲看过留言后标为已读');
+
+-- ============ 撤回送达、修改已送达的订单 ============
+reset role; update public.event_recipients set read_at = now(); set role authenticated;
+select t.as_user('00000000-0000-0000-0000-00000000c001');
+select t.ok((select status from public.orders where id = 1) = 'delivered', '订单 #1 现在是已送达');
+select t.fails($$select public.modify_order(1, '{"items":[{"id":1,"qty":7}]}', '')$$, '公司改已送达的订单也要写原因');
+select t.ok(public.modify_order(1, '{"items":[{"id":1,"qty":7}]}', '司机报错数量', '公司Agent') = 1, '公司能修改已送达的订单');
+select t.ok((select status = 'delivered' and delivered_at is not null from public.orders where id = 1), '修改后仍是已送达，送达时间不变');
+reset role;
+select t.ok((select array_agg(p.name order by p.name) from public.event_recipients r
+               join public.events e on e.id = r.event_id join public.profiles p on p.id = r.user_id
+              where e.type = 'modified' and e.order_id = 1 and r.read_at is null)
+            = array['公司二', '销售甲'], '改已送达的订单：还是只通知公司和该单销售，不通知司机');
+update public.event_recipients set read_at = now();
+set role authenticated;
+select t.as_user('00000000-0000-0000-0000-00000000a001');
+select t.fails($$select public.modify_order(1, '{"items":[{"id":1,"qty":1}]}', 'x')$$, '销售不能改已送达的订单');
+select t.fails($$select public.undo_delivery(1, '点错了')$$, '销售不能撤回送达');
+select t.as_user('00000000-0000-0000-0000-00000000d001');
+select t.fails($$select public.undo_delivery(1, '点错了')$$, '司机不能撤回送达');
+select t.as_user('00000000-0000-0000-0000-0000000000a9');
+select t.fails($$select public.undo_delivery(1, '点错了')$$, '管理员不能撤回送达');
+select t.as_user('00000000-0000-0000-0000-00000000c001');
+select t.fails($$select public.undo_delivery(1, '  ')$$, '撤回送达必须写原因');
+select t.fails($$select public.undo_delivery(2, '点错了')$$, '没送达的订单不能撤回送达');
+create temp table before_undo as select assigned_at from public.orders where id = 1;
+select public.undo_delivery(1, '送错地方了', '公司Agent');
+select t.ok((select status = 'assigned' and delivered_at is null and started_at is null and driver_id = '00000000-0000-0000-0000-00000000d001'
+                    and assigned_at = (select assigned_at from before_undo)
+               from public.orders where id = 1), '撤回后回到已派给司机，还是原来的司机，派单时间不变');
+select t.ok((select bool_and((p->>'voided')::boolean) from jsonb_array_elements(public.order_detail(1)->'photos') p where p->>'kind' = 'signoff'), '原来的签收照片标为作废，但还在');
+select t.fails($$select public.undo_delivery(1, '再撤一次')$$, '不能重复撤回');
+reset role;
+select t.ok((select array_agg(p.name order by p.name) from public.event_recipients r
+               join public.events e on e.id = r.event_id join public.profiles p on p.id = r.user_id
+              where e.type = 'undelivered' and e.order_id = 1 and r.read_at is null)
+            = array['公司二', '司机一', '销售甲'], '撤回送达：通知其他公司账号、该单销售和司机');
+set role authenticated;
+select t.as_user('00000000-0000-0000-0000-00000000d001');
+select t.fails($$select public.confirm_delivered(1)$$, '撤回后要重新拍签收照片才能确认送达');
+select public.start_delivery(1);
+select public.add_photo(1, 'signoff', '1/signoff/again.jpg');
+select public.confirm_delivered(1);
+select t.ok((select status = 'delivered' and started_at is not null and delivered_at is not null and delivered_at >= started_at from public.orders where id = 1), '重新送达后时间重新记录');
+select t.as_user('00000000-0000-0000-0000-00000000c001');
+select public.undo_delivery(1, '还是不对');
+select public.assign_driver(1, '00000000-0000-0000-0000-00000000d002');
+select t.ok((select driver_id = '00000000-0000-0000-0000-00000000d002' and status = 'assigned' from public.orders where id = 1), '撤回后公司可以改派给别的司机');
+select public.cancel_order(1, '客户不要了');
+select t.ok((select status from public.orders where id = 1) = 'cancelled', '撤回后公司可以取消');
+select t.fails($$update public.orders set delivered_at = null$$, '不能绕过函数直接改送达时间');
+
+-- ============ 防重复提交 ============
+select t.as_user('00000000-0000-0000-0000-00000000a002');
+create temp table k as select public.submit_order('{"client_key":"k1","customer":"重试客户","items":[{"category":"oil","spec":"0W-20","qty":3,"unit":"箱"}]}') as id;
+select t.ok(public.submit_order('{"client_key":"k1","customer":"重试客户","items":[{"category":"oil","spec":"0W-20","qty":"3.0","unit":"箱"}]}') = (select id from k), '同一个编号重试，返回原来那张单');
+select t.ok((select count(*) from public.orders where customer = '重试客户') = 1, '重试没有变成两张单');
+select t.ok((select count(*) from public.events where order_id = (select id from k) and type = 'submitted') = 1, '重试不会重复通知');
+select t.fails($$select public.submit_order('{"client_key":"k1","customer":"重试客户","items":[{"category":"oil","spec":"0W-20","qty":5,"unit":"箱"}]}')$$, '同一个编号但内容变了，会说明原单已提交');
+select t.fails($$select public.submit_order('{"client_key":"k1","customer":"重试客户","note":"改了备注","items":[{"category":"oil","spec":"0W-20","qty":3,"unit":"箱"}]}')$$, '只改了备注也算内容变了');
+select t.fails($$select public.submit_order('{"check_duplicate":true,"customer":"重试客户","items":[{"category":"oil","spec":"0W-20","qty":3,"unit":"箱"}]}')$$, 'Agent 没带编号，5 分钟内提交一模一样的单会先问一句');
+select t.ok(public.submit_order('{"customer":"重试客户","items":[{"category":"oil","spec":"0W-20","qty":3,"unit":"箱"}]}') > (select id from k), '确实要两张一样的单也能提交');
+select t.as_user('00000000-0000-0000-0000-00000000a001');
+select t.ok(public.submit_order('{"client_key":"k1","customer":"别人的编号","items":[{"category":"oil","qty":1}]}') > 0, '不同的人用同一个编号互不影响');
+
+-- ============ 提交内容检查 ============
+reset role;
+create function t.hint(sql text, want text, msg text) returns void language plpgsql as $$
+declare h text;
+begin
+  begin execute sql; exception when others then get stacked diagnostics h = pg_exception_hint; end;
+  if h is distinct from want then raise exception '测试失败：% （错误代码 %，应为 %）', msg, h, want; end if;
+  raise notice '通过：% （%）', msg, h;
+end $$;
+grant execute on function t.hint(text, text, text) to authenticated;
+set role authenticated;
+select t.hint($$select public.submit_order('{"customer":"x","items":[{"category":"oil","qty":"10箱"}]}')$$, 'qty_invalid', '数量写成"10箱"');
+select t.hint($$select public.submit_order('{"customer":"x","items":[{"category":"oil","qty":"NaN"}]}')$$, 'qty_invalid', '数量写成 NaN');
+select t.hint($$select public.submit_order('{"customer":"x","items":[{"category":"oil"}]}')$$, 'qty_invalid', '没写数量');
+select t.hint($$select public.submit_order('{"customer":"x","items":[{"category":"oil","qty":0}]}')$$, 'qty_zero', '数量是 0');
+select t.hint($$select public.submit_order('{"customer":"x","items":[{"category":"oil","qty":-1}]}')$$, 'qty_negative', '数量是负数');
+select t.hint($$select public.submit_order('{"customer":"x","items":[{"category":"机油","qty":1}]}')$$, 'category_invalid', '品类写错');
+select t.hint($$select public.submit_order('{"customer":"x","items":{"category":"oil","qty":1}}')$$, 'items_array', '货品不是列表');
+select t.hint($$select public.submit_order('{"customer":"x","items":null}')$$, 'need_items', '没有货品');
+select t.hint($$select public.submit_order('{"customer":"x","due_date":"tomorrow","items":[{"category":"oil","qty":1}]}')$$, 'date_invalid', '日期写成 tomorrow');
+select t.hint($$select public.submit_order('{"customer":"x","due_date":"2026-02-31","items":[{"category":"oil","qty":1}]}')$$, 'date_invalid', '不存在的日期');
+select t.hint($$select public.modify_order((select id from k), '{"items":[{"id":"abc","qty":1}]}', null)$$, 'order_not_found', '别人的订单先报无权访问');
+select t.as_user('00000000-0000-0000-0000-00000000a002');
+select t.hint($$select public.modify_order((select id from k), '{"items":[{"id":"abc","qty":1}]}', null)$$, 'no_item', '货品编号写错');
+select t.hint($$select public.modify_order((select id from k), '{"items":"x"}', null)$$, 'items_array', '修改时货品不是列表');
+select t.hint($$select public.modify_order((select id from k), '{"fields":{"due_date":"31/12/2026"}}', null)$$, 'date_invalid', '修改时日期格式不对');
+select t.ok(public.modify_order((select id from k), '{"fields":{"due_date":"2026-12-31"}}', null) = 1, '修改日期正常');
+
+-- ============ 搜索 ============
+select t.ok((select array_agg(x) from public.search_orders('重试') x) is not null and (select count(*) from public.search_orders('重试')) = 2, '按客户名搜到自己的订单');
+select t.ok((select count(*) from public.search_orders('#' || (select id from k))) = 1, '按单号搜');
+select t.ok((select count(*) from public.search_orders('0w-20')) = 2, '按规格搜，不分大小写');
+select t.ok((select count(*) from public.search_orders('%')) = 0, '百分号当普通字搜');
+select t.ok((select count(*) from public.search_orders('别人的编号')) = 0, '搜不到别的销售的订单');
+select t.ok((select count(*) from public.search_orders('', null, 1)) = 1, '每页条数有效');
+select t.ok((select count(*) from public.search_orders('重试', null, 30, 'cancelled')) = 0 and (select count(*) from public.search_orders('重试', null, 30, 'open')) = 2, '搜索能按状态筛选');
+
+-- ============ 停用的人留过的言 ============
+select t.as_user('00000000-0000-0000-0000-00000000d001');
+select public.post_message('离职前最后一条留言');
+reset role; update public.profiles set active = false where id = '00000000-0000-0000-0000-00000000d001'; set role authenticated;
+select t.as_user('00000000-0000-0000-0000-00000000c002');
+select t.ok((select unread = 1 and not active from public.message_threads() where name = '司机一'), '停用的司机留过的言，公司还能看到未读');
+select t.ok(public.mark_messages_read('00000000-0000-0000-0000-00000000d001') = 1, '能标为已读，未读数不会一直挂着');
 reset role;
 \echo ALL_TESTS_PASSED

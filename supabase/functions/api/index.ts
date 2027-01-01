@@ -44,8 +44,8 @@ class HttpError extends Error {
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, content-type, x-agent-name, x-lang, apikey, x-client-info",
-  "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
+  "Access-Control-Allow-Headers": "authorization, content-type, x-agent-name, x-lang, apikey, x-client-info, idempotency-key",
+  "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
 };
 
 function json(body: unknown, status = 200) {
@@ -140,7 +140,10 @@ async function adminsLeftWithout(uid: string) {
 
 async function body(req: Request): Promise<Record<string, unknown>> {
   if (!req.body) return {};
-  try { return await req.json(); } catch { throw new HttpError(400, "bad_json"); }
+  let b: unknown;
+  try { b = await req.json(); } catch { throw new HttpError(400, "bad_json"); }
+  if (b === null || typeof b !== "object" || Array.isArray(b)) throw new HttpError(400, "bad_json");
+  return b as Record<string, unknown>;
 }
 
 function num(s: string) {
@@ -198,7 +201,12 @@ async function route(req: Request, setLang: (l: Lang) => void): Promise<Response
 
   // 订单列表
   if (path === "/orders" && m === "GET") {
-    const status = url.searchParams.get("status");
+    // status=open 表示所有没结束的；q 搜客户、单号、地址、收货人、规格、司机、销售
+    const status = url.searchParams.get("status") || null;
+    if (status && !["open", "pending", "assigned", "delivering", "delivered", "cancelled"].includes(status)) {
+      throw new HttpError(400, "status_invalid", { value: status.slice(0, 40) });
+    }
+    const q = (url.searchParams.get("q") ?? "").trim().slice(0, 100) || null;
     const limit = Math.min(Number(url.searchParams.get("limit") ?? 50) || 50, 200);
     const rows = await asUser(c, (tx) => tx`
       select o.id, o.status, o.customer, o.address, o.due_date::text as due_date, o.has_issue, o.modified_by,
@@ -210,7 +218,9 @@ async function route(req: Request, setLang: (l: Lang) => void): Promise<Response
         from public.orders o
         left join public.profiles s on s.id = o.sales_id
         left join public.profiles d on d.id = o.driver_id
-       where (${status}::text is null or o.status::text = ${status})
+       where (${status}::text is null or o.status::text = ${status}
+              or (${status} = 'open' and o.status in ('pending', 'assigned', 'delivering')))
+         and (${q}::text is null or o.id in (select public.search_orders(${q}, null, 100)))
        order by o.id desc limit ${limit}`);
     return json(rows);
   }
@@ -224,8 +234,16 @@ async function route(req: Request, setLang: (l: Lang) => void): Promise<Response
       if (found.length !== 1) throw new HttpError(400, "sales_ambiguous", { name: b.sales_name });
       b.sales_id = found[0].id;
     }
-    const [{ id }] = await asUser(c, (tx) => tx`select public.submit_order(${tx.json(b as never)}, ${c.via}) as id`);
-    return json({ id, message: t(L, "submitted", { id }) }, 201);
+    // 防重复：带了编号（Idempotency-Key 或 client_key）的重试返回原来那张；Agent 没带编号时，5 分钟内一模一样的单先问一句
+    const key = String(req.headers.get("idempotency-key") || b.client_key || "").trim().slice(0, 100);
+    const payload = { ...b, client_key: key || null, check_duplicate: c.viaToken && !key && b.force !== true };
+    const r = await asUser(c, async (tx) => {
+      const old = key ? await tx`select id from public.orders where created_by = ${c.userId} and client_key = ${key}` : [];
+      const [{ id }] = await tx`select public.submit_order(${tx.json(payload as never)}, ${c.via}) as id`;
+      return { id: id as number, duplicate: old.length > 0 };
+    });
+    if (r.duplicate) return json({ id: r.id, duplicate: true, message: t(L, "submitted_before", { id: r.id }) });
+    return json({ id: r.id, message: t(L, "submitted", { id: r.id }) }, 201);
   }
 
   if (seg[0] === "orders" && seg[1]) {
@@ -269,6 +287,11 @@ async function route(req: Request, setLang: (l: Lang) => void): Promise<Response
       const b = await body(req);
       await asUser(c, (tx) => tx`select public.report_issue(${id}, ${(b.note as string) ?? ""}, ${c.via})`);
       return json({ message: t(L, "issue_reported", { id }) });
+    }
+    if (action === "undo-delivery" && m === "POST") {
+      const b = await body(req);
+      await asUser(c, (tx) => tx`select public.undo_delivery(${id}, ${(b.reason as string) ?? null}, ${c.via})`);
+      return json({ message: t(L, "delivery_undone", { id }) });
     }
     if (action === "cancel" && m === "POST") {
       const b = await body(req);
@@ -350,14 +373,14 @@ async function route(req: Request, setLang: (l: Lang) => void): Promise<Response
         const threads = await asUser(c, (tx) => tx`select * from public.message_threads()`);
         return json({ threads });
       }
-      const rows = await asUser(c, (tx) => tx`${MSG_COLS(tx)} where m.thread_user = ${uid} order by m.created_at limit 200`);
-      return json({ user_id: uid, messages: rows });
+      const rows = await asUser(c, (tx) => tx`${MSG_COLS(tx)} where m.thread_user = ${uid} order by m.id desc limit 200`);
+      return json({ user_id: uid, messages: rows.reverse() });
     }
     const [ann, rows] = await asUser(c, async (tx) => [
       await tx`${MSG_COLS(tx)} where m.kind = 'announcement' order by m.created_at desc limit 20`,
-      await tx`${MSG_COLS(tx)} where m.thread_user = ${c.userId} order by m.created_at limit 200`,
+      await tx`${MSG_COLS(tx)} where m.thread_user = ${c.userId} order by m.id desc limit 200`,
     ]);
-    return json({ announcements: ann, messages: rows });
+    return json({ announcements: ann, messages: rows.reverse() });
   }
   if (path === "/messages" && m === "POST") {
     const b = await body(req);
@@ -579,7 +602,8 @@ Deno.serve(async (req) => {
     const err = e as { code?: string; message?: string; hint?: string; detail?: string };
     let params: Record<string, unknown> = {};
     try { params = err.detail ? JSON.parse(err.detail) : {}; } catch { /* 不是 JSON 就忽略 */ }
-    const msg = err.hint ? t(lang, err.hint, params, err.message) : err.message;
+    const msg = err.hint ? t(lang, err.hint, params, err.message) : t(lang, "bad_value", { reason: err.message });
+    if (err.hint === "duplicate_suspected" || err.hint === "duplicate_changed") return json({ error: msg, code: err.hint, ...params }, 409);
     if (err.code === "42501") return json({ error: msg, code: err.hint ?? "forbidden" }, 403);
     if (err.code === "P0001" || err.code?.startsWith("22") || err.code?.startsWith("23")) {
       return json({ error: msg, code: err.hint ?? "bad_request" }, 400);

@@ -78,7 +78,7 @@ await ctx.close();
 
 // 2. 公司在电脑上看看板、派单
 ({ ctx, page } = await session(desk, "office2", "pass-office2"));
-await page.waitForSelector(".board");
+await page.waitForSelector(".bcols");
 await shot(page, "公司-调度看板");
 await page.click(`a[href='#/order/${orderId}']`);
 await page.waitForSelector("text=派给司机");
@@ -159,9 +159,9 @@ await ctx.close();
   await shot(p2, "英语-登录");
   await p2.fill("#login", "office2"); await p2.fill("#pw", "pass-office2");
   await p2.click("button[type=submit]");
-  await p2.waitForSelector(".board");
-  const txt = await p2.locator(".board").innerText();
-  check(txt.includes("Out for delivery") && txt.includes("Delivered"), "英语看板栏目是英文");
+  await p2.waitForSelector(".bcols");
+  const txt = await p2.locator(".bcols").innerText();
+  check(txt.includes("Out for delivery") && txt.includes("Delivered today"), "英语看板栏目是英文");
   await shot(p2, "英语-公司看板");
   await p2.click(`a[href='#/order/${orderId}']`);
   await p2.waitForSelector("text=Changes and notifications");

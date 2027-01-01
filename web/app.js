@@ -22,6 +22,7 @@ const DOCS = {
 };
 
 const STATUS_ORDER = ["pending", "assigned", "delivering", "delivered"];
+const OPEN = ["pending", "assigned", "delivering"];
 const CATS = ["oil", "oil_filter", "tire", "rim"];
 const ROLES = ["sales", "company", "driver", "admin"];
 const isAdmin = () => !!me && (me.is_admin || me.role === "admin");
@@ -34,6 +35,9 @@ let me = null;          // 当前用户资料
 let unread = 0;        // 没读的订单通知
 let unreadMsg = 0;     // 没读的留言和公告
 let pollTimer = null;
+let routeSeq = 0;      // 每次换页加一；慢的旧页面回来时发现号变了就作废，不会盖掉新页面
+let loadedAt = 0;      // 当前页面数据是什么时候取的
+let pickerOpen = false; // 正在选照片或拍照，这时不自动刷新
 
 // ------------------------------------------------------------------ 小工具
 function h(tag, attrs = {}, ...kids) {
@@ -80,13 +84,39 @@ const fmtTime = (ts) => {
   if (d.toDateString() === y.toDateString()) return t("yesterday_at", { t: hm });
   return `${d.toLocaleDateString(locale(), { month: "short", day: "numeric" })} ${hm}`;
 };
+const fmtClock = (ts) => (ts ? new Date(ts).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" }) : "");
 const fmtFull = (ts) => (ts ? new Date(ts).toLocaleString(locale(), { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : "");
 const timeEl = (ts, text) => h("time", { datetime: ts, title: fmtFull(ts) }, text ?? fmtTime(ts));
 const viaText = (v) => (!v || v === "本人" ? t("self") : t("via_agent", { a: v }));
 const today = () => new Date().toLocaleDateString("sv-SE");
-function toast(msg) {
-  const el = h("div", { class: "toast", role: "status" }, msg);
-  document.body.append(el); setTimeout(() => el.remove(), 3200);
+const listJoin = (arr) => arr.join(getLang() === "zh" ? "、" : ", ");
+const dot = (arr) => arr.filter(Boolean).join(" · ");
+// 本机的小存储（隐私模式下可能不能用，出错就当没有）
+const store = {
+  get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* 存不了就算了 */ } },
+  del(k) { try { localStorage.removeItem(k); } catch { /* 忽略 */ } },
+};
+const draftKey = () => `draft:${me?.id}`;
+// 要求送达日期离今天几天：负数是逾期
+const dueDays = (o) => (o.due_date ? Math.round((Date.parse(o.due_date) - Date.parse(today())) / 864e5) : null);
+const isOpen = (o) => OPEN.includes(o.status);
+const isLate = (o) => isOpen(o) && dueDays(o) !== null && dueDays(o) < 0;
+function dueChip(o) {
+  const d = dueDays(o);
+  if (d === null) return null;
+  const date = new Date(`${o.due_date}T12:00:00`).toLocaleDateString(locale(), { month: "short", day: "numeric" });
+  if (!isOpen(o)) return null;
+  if (d < 0) return h("span", { class: "chip bad", title: o.due_date }, t("due_late", { n: -d }));
+  if (d === 0) return h("span", { class: "chip blue", title: o.due_date }, t("due_today"));
+  return h("span", { class: "chip", title: o.due_date }, d === 1 ? t("due_tomorrow") : t("due_date_short", { d: date }));
+}
+let toastNo = 0;
+function toast(msg) {   // 同时只显示最新的一条，不叠在一起
+  let box = document.querySelector(".toasts");
+  if (!box) { box = h("div", { class: "toasts" }); document.body.append(box); }
+  const el = h("div", { class: "toast", role: "status", "data-n": ++toastNo }, msg);
+  box.replaceChildren(el); setTimeout(() => el.remove(), 3600);
 }
 async function rpc(fn, args) {
   const { data, error } = await sb.rpc(fn, args);
@@ -107,7 +137,7 @@ function itemsText(items) {
   return items.filter((i) => !i.removed).map((i) => `${catLabel(i.category)}${i.spec ? " " + i.spec : ""} × ${qu(i.qty, i.unit)}`);
 }
 function statusChip(o) {
-  const cls = { pending: "", assigned: "blue", delivering: "blue", delivered: "ok", cancelled: "bad" }[o.status];
+  const cls = { pending: "", assigned: "blue", delivering: "blue", delivered: "ok", cancelled: "" }[o.status];
   return h("span", { class: `chip ${cls}` }, o.status === "delivered" ? [icon(I.check, 12), statusLabel("delivered")] : statusLabel(o.status));
 }
 function flagChips(o) {
@@ -125,7 +155,7 @@ function langSelect(onChange) {
 // 照片压缩：长边不超过 1600 像素，JPEG 质量 0.72，通常在 200 KB 左右
 async function compress(file) {
   const bmp = await createImageBitmap(file).catch(() => null);
-  if (!bmp) return file;
+  if (!bmp) throw { hint: "photo_unreadable" };
   const scale = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
   const c = document.createElement("canvas");
   c.width = Math.round(bmp.width * scale); c.height = Math.round(bmp.height * scale);
@@ -146,26 +176,44 @@ async function signedUrls(paths) {
 }
 function pickPhotos(onFiles, { capture = false, multiple = true } = {}) {
   const inp = h("input", { type: "file", accept: "image/*", class: "sr", multiple, capture: capture ? "environment" : false });
-  inp.addEventListener("change", () => { if (inp.files.length) onFiles([...inp.files]); inp.value = ""; });
+  inp.addEventListener("click", () => { pickerOpen = true; });
+  inp.addEventListener("cancel", () => { pickerOpen = false; });
+  inp.addEventListener("change", () => { pickerOpen = false; if (inp.files.length) onFiles([...inp.files]); inp.value = ""; });
   return inp;
 }
 
 // ------------------------------------------------------------------ 外框
 function shell(...content) {
+  const company = me.role === "company" || me.role === "admin";
   const bell = h("a", { href: "#/notifications", class: "iconbtn", "aria-label": t("notifications_label", { n: unread }) }, icon(I.bell),
     unread ? h("span", { class: "badge", "aria-hidden": "true" }, unread > 99 ? "99+" : unread) : null);
-  const top = h("header", { class: "top" },
+  const top = h("header", { class: `top ${company ? "wide" : ""}` },
     h("a", { href: "#/", class: "brand", "aria-label": t("home") }, icon(I.logo, 26), h("span", { class: "t" }, t("app_name"))),
-    h("span", { class: "who" }, `${me.name} · ${roleLabel(me.role)}`),
+    h("span", { class: "who" }, listJoin2(me.name, roleLabel(me.role))),
+    company ? searchBox(hashParams().get("q") || "") : null,
     h("span", { class: "grow" }),
-    me.role === "sales" || me.role === "company" ? h("a", { href: "#/new", class: "btn primary", "aria-label": t("new_order") }, icon(I.plus, 16), h("span", { class: "t" }, t("new_order"))) : null,
+    me.role === "sales" || me.role === "company" ? h("a", { href: "#/new", class: "btn primary", "aria-label": t("new_order"), "data-action": "new-order" }, icon(I.plus, 16), h("span", { class: "t" }, t("new_order"))) : null,
     h("a", { href: "#/messages", class: "iconbtn", "aria-label": t("messages_label", { n: unreadMsg }) }, icon(I.chat),
       unreadMsg ? h("span", { class: "badge", "aria-hidden": "true" }, unreadMsg > 99 ? "99+" : unreadMsg) : null),
     bell,
     isAdmin() ? h("a", { href: "#/admin", class: "iconbtn", "aria-label": t("accounts") }, icon(I.people)) : null,
     h("a", { href: "#/settings", class: "iconbtn", "aria-label": t("settings") }, icon(I.gear)),
   );
-  app.replaceChildren(top, h("main", {}, ...content));
+  app.replaceChildren(top, h("main", {}, ...content.flat()));
+  for (const el of document.querySelectorAll("[data-scroll-end]")) el.scrollTop = el.scrollHeight;
+}
+const hashParams = () => new URLSearchParams(location.hash.split("?")[1] || "");
+const listJoin2 = (a, b) => (getLang() === "zh" ? `${a}，${b}` : `${a}, ${b}`);
+// 点按钮直接换的页面（不改网址），也要让还在路上的旧页面作废
+function show(...content) { routeSeq += 1; shell(...content); }
+function searchBox(q) {
+  const inp = h("input", { class: "i", type: "search", name: "q", value: q, placeholder: t("search_ph"), "aria-label": t("search_orders"), enterkeyhint: "search" });
+  return h("form", { class: "search", role: "search", onsubmit: (e) => {
+    e.preventDefault();
+    const next = `#/history?q=${encodeURIComponent(inp.value.trim())}`;
+    inp.blur();
+    if (location.hash === next) route(); else location.hash = next;
+  } }, inp);
 }
 function backLink(href = "#/", text = t("back")) {
   return h("a", { href, class: "btn link", style: "padding-left:0;align-self:flex-start" }, icon(I.back, 16), text);
@@ -216,26 +264,41 @@ function bootstrapView() {
 }
 
 // ------------------------------------------------------------------ 首页：按角色
+const ORDER_SELECT = "id,status,customer,address,due_date,contact,note,has_issue,issue_note,modified_by,created_at,updated_at,assigned_at,started_at,delivered_at,cancelled_at,cancel_reason,sales:profiles!orders_sales_id_fkey(name),driver:profiles!orders_driver_id_fkey(id,name),order_items(category,spec,qty,unit,removed,position)";
+const orderQuery = () => sb.from("orders").select(ORDER_SELECT);
+// 没结束的全部取回来（不管多早下的单），已结束的只取今天送达的、还有问题的，或最近 20 张
 async function loadOrders() {
-  const { data, error } = await sb.from("orders")
-    .select("id,status,customer,address,due_date,contact,note,has_issue,modified_by,created_at,updated_at,assigned_at,started_at,delivered_at,cancelled_at,cancel_reason,sales:profiles!orders_sales_id_fkey(name),driver:profiles!orders_driver_id_fkey(name),order_items(category,spec,qty,unit,removed,position)")
-    .order("id", { ascending: false }).limit(300);
-  if (error) throw error;
-  for (const o of data) o.order_items.sort((a, b) => a.position - b.position);
-  return data;
+  const company = me.role === "company" || me.role === "admin";
+  const midnight = new Date(); midnight.setHours(0, 0, 0, 0);
+  const res = await Promise.all([
+    orderQuery().in("status", OPEN).order("id", { ascending: true }).limit(1000),
+    ...(company ? [
+      orderQuery().eq("status", "delivered").gte("delivered_at", midnight.toISOString()).order("delivered_at", { ascending: false }).limit(300),
+      orderQuery().eq("status", "delivered").eq("has_issue", true).order("id", { ascending: false }).limit(100),
+    ] : [orderQuery().in("status", ["delivered", "cancelled"]).order("updated_at", { ascending: false }).limit(20)]),
+  ]);
+  const byId = new Map();
+  for (const { data, error } of res) {
+    if (error) throw error;
+    for (const o of data) byId.set(o.id, o);
+  }
+  for (const o of byId.values()) o.order_items.sort((a, b) => a.position - b.position);
+  return [...byId.values()];
 }
+// 急的排前面：先按要求送达日期，没写日期的排后面，再按下单先后
+const byUrgency = (a, b) => (a.due_date || "9999").localeCompare(b.due_date || "9999") || a.id - b.id;
 
 function orderCard(o) {
   const items = itemsText(o.order_items);
-  return h("a", { href: `#/order/${o.id}`, class: "ocard" },
+  const company = me.role === "company" || me.role === "admin";
+  return h("a", { href: `#/order/${o.id}`, class: `ocard ${isLate(o) ? "late" : ""}` },
     h("div", { class: "meta" }, h("span", {}, `#${o.id}`), h("span", {}, t("ordered_at", { t: "" }), timeEl(o.created_at))),
     h("div", { class: "cust" }, o.customer),
-    h("div", { class: "row", style: "gap:6px" }, me.role !== "company" ? statusChip(o) : null, flagChips(o)),
+    h("div", { class: "row", style: "gap:6px" }, statusChip(o), dueChip(o), flagChips(o)),
     h("div", { class: "items" }, items.slice(0, 3).map((x) => h("div", {}, x)), items.length > 3 ? h("div", { class: "muted" }, t("more_items", { n: items.length })) : null),
-    h("div", { class: "tiny muted" },
-      me.role === "company" || me.role === "admin" ? (o.sales ? t("sales_is", { name: o.sales.name }) : t("company_direct")) : null,
-      o.driver ? `${me.role === "company" ? " · " : ""}${t("driver_is", { name: o.driver.name })}` : null,
-      o.due_date ? ` · ${t("due_on", { d: o.due_date })}` : null),
+    company || o.driver ? h("div", { class: "tiny muted" }, dot([
+      company ? (o.sales ? t("sales_is", { name: o.sales.name }) : t("company_direct")) : null,
+      o.driver ? t("driver_is", { name: o.driver.name }) : null])) : null,
     stageLine(o),
   );
 }
@@ -250,149 +313,257 @@ function stageLine(o) {
 }
 
 async function homeView() {
-  const orders = await loadOrders();
-  if (me.role === "company" || me.role === "admin") return boardView(orders);
-  const closed = (o) => o.status === "delivered" || o.status === "cancelled";
-  const rank = { delivering: 0, assigned: 1, pending: 2 };
-  const active = orders.filter((o) => !closed(o)).sort((a, b) =>
-    (rank[a.status] - rank[b.status]) || (a.due_date || "9999").localeCompare(b.due_date || "9999") || a.id - b.id);
-  const done = orders.filter(closed).slice(0, 20);
+  const [orders, ann] = await Promise.all([loadOrders(), latestAnnouncement()]);
+  if (me.role === "company" || me.role === "admin") return boardView(orders, ann);
+  const rank = me.role === "driver" ? { delivering: 0, assigned: 1, pending: 2 } : { pending: 0, assigned: 0, delivering: 0 };
+  const active = orders.filter(isOpen).sort((a, b) => (rank[a.status] - rank[b.status]) || byUrgency(a, b));
+  const done = orders.filter((o) => !isOpen(o));
   const card = me.role === "driver" ? driverCard : orderCard;
-  shell(h("div", { class: "narrow stack" },
+  return h("div", { class: "narrow stack" },
     h("h1", { style: "font-size:20px" }, me.role === "sales" ? t("my_orders") : t("my_deliveries")),
-    await announcementBar(),
+    announcementBar(ann),
     me.role === "sales" ? h("p", { class: "small muted", style: "margin:0" }, t("agent_hint")) : null,
     h("h2", { class: "small muted" }, t("in_progress", { n: active.length })),
     h("div", { class: "list" }, active.length ? active.map(card) : h("div", { class: "empty" }, me.role === "sales" ? t("no_active_orders") : t("no_deliveries"))),
-    done.length ? [h("h2", { class: "small muted" }, t("recent_done")), h("div", { class: "list" }, done.map(orderCard))] : null,
-  ));
+    done.length ? [h("h2", { class: "small muted" }, t("recent_done")), h("div", { class: "list" }, done.map(orderCard)),
+      h("a", { href: "#/history", class: "btn link", style: "align-self:flex-start" }, t("see_history"))] : null,
+  );
 }
 
-let boardFilter = "all";
+// ------------------------------------------------------------------ 公司看板
+let boardFilter = "open";
 let driversCache = null;
-async function boardView(orders, bar) {
-  // 公告条只在进看板时取一次，切换筛选时直接用，不用再等网络
-  if (bar === undefined) bar = await announcementBar();
+async function boardView(orders, ann) {
   if (me.role === "company" && !driversCache) {
     const { data } = await sb.from("profiles").select("id,name").eq("role", "driver").eq("active", true).order("name");
     driversCache = data || [];
   }
+  return boardNodes(orders, ann);
+}
+function boardNodes(orders, ann) {
+  const startOfDay = new Date(); startOfDay.setHours(0, 0, 0, 0);
+  const deliveredToday = (o) => o.status === "delivered" && new Date(o.delivered_at) >= startOfDay;
   const F = {
-    all: ["f_all", (o) => o.status !== "cancelled"],
-    modified: ["f_modified", (o) => !!o.modified_by && o.status !== "cancelled"],
-    today: ["f_today", (o) => o.status !== "delivered" && o.due_date === today()],
-    issue: ["f_issue", (o) => o.has_issue && o.status !== "cancelled"],
-    cancelled: ["f_cancelled", (o) => o.status === "cancelled"],
+    open: ["f_open", isOpen],
+    late: ["f_late", isLate],
+    today: ["f_today", (o) => isOpen(o) && dueDays(o) === 0],
+    issue: ["f_issue", (o) => o.has_issue],
+    modified: ["f_modified", (o) => !!o.modified_by && (isOpen(o) || deliveredToday(o))],
   };
-  const filters = h("nav", { class: "filters", "aria-label": t("filters") },
-    Object.entries(F).map(([k, [label, fn]]) => h("button", {
-      type: "button", "aria-pressed": String(boardFilter === k),
-      onclick: () => { boardFilter = k; boardView(orders, bar); },
-    }, h("span", {}, t(label)), h("span", { class: "muted" }, orders.filter(fn).length))));
-  const shown = orders.filter(F[boardFilter][1]);
-  const cols = boardFilter === "cancelled" ? ["cancelled"] : STATUS_ORDER;
-  const board = h("div", { class: "board" }, cols.map((s) => {
-    const list = shown.filter((o) => o.status === s);
-    const visible = s === "delivered" ? list.slice(0, 30) : list;
-    return h("section", { class: "col", "aria-label": statusLabel(s) },
-      h("h2", {}, h("span", {}, statusLabel(s)), h("span", { class: "muted" }, list.length)),
-      visible.length ? visible.map(me.role === "company" ? companyCard : orderCard) : h("div", { class: "empty" }, t("no_orders")));
-  }));
-  shell(h("div", { class: "page" },
-    me.role === "admin" ? h("div", { class: "info", style: "margin-bottom:16px" }, t("admin_view_only")) : null,
-    me.role === "company" ? h("div", { class: "row", style: "margin-bottom:16px" },
-      h("a", { href: "#/new", class: "btn primary", "data-action": "company-new-order" }, icon(I.plus, 16), t("new_order")),
-      h("span", { class: "small muted" }, t("phone_order_hint"))) : null,
-    bar,
-    h("div", { class: "layout" }, filters, board)));
+  const fn = F[boardFilter][1];
+  const filters = h("nav", { class: "filterbar", "aria-label": t("filters") },
+    Object.entries(F).map(([k, [label, f]]) => {
+      const n = orders.filter(f).length;
+      return h("button", { type: "button", "data-filter": k, class: k === "late" && n ? "late" : "", "aria-pressed": String(boardFilter === k),
+        onclick: () => { boardFilter = k; show(boardNodes(orders, ann)); } }, t(label), h("span", {}, n));
+    }),
+    h("span", { class: "grow" }),
+    h("button", { type: "button", class: "refresh", "data-refreshed": "", title: t("refresh_now"), onclick: () => route({ keep: true }) }, t("refreshed_now")));
+  const cols = OPEN.map((s) => {
+    const list = orders.filter((o) => o.status === s && fn(o)).sort(byUrgency);
+    return h("section", { class: `bcol ${s}`, "aria-label": t(`col_${s}`) },
+      h("h2", {}, s === "pending" && me.role === "admin" ? statusLabel(s) : t(`col_${s}`), h("span", {}, list.length)),
+      list.length ? list.map(boardCard) : h("div", { class: "empty" }, t("no_orders")));
+  });
+  // 最右边：平时是今天送达的；筛"有问题"或"改过的"时，只列符合条件的已送达订单
+  const sub = boardFilter === "issue" || boardFilter === "modified";
+  const done = orders.filter((o) => o.status === "delivered" && (sub ? fn(o) : deliveredToday(o))).sort((a, b) => b.delivered_at.localeCompare(a.delivered_at));
+  const doneCol = h("section", { class: "bcol done", "aria-label": sub ? statusLabel("delivered") : t("col_delivered") },
+    h("h2", {}, sub ? statusLabel("delivered") : t("col_delivered"), h("span", {}, done.length)),
+    h("div", { class: "donelist" },
+      done.length ? h("ul", {}, done.map((o) => h("li", {}, h("a", { href: `#/order/${o.id}` },
+        h("span", { class: "one-line" }, o.customer, o.has_issue ? h("span", { class: "chip bad", style: "margin-left:6px" }, t("has_issue")) : null),
+        h("span", { class: "muted" }, `${o.driver?.name || ""} `, timeEl(o.delivered_at, deliveredToday(o) ? fmtClock(o.delivered_at) : fmtTime(o.delivered_at))))))) : h("p", { class: "small muted", style: "margin:8px 0" }, sub ? t("no_orders") : t("none_delivered_today")),
+      h("a", { href: "#/history", class: "small" }, t("see_history"))));
+  return [announceStrip(ann), h("div", { class: "page board-page" },
+    me.role === "admin" ? h("div", { class: "info" }, t("admin_view_only")) : null,
+    filters, h("div", { class: "bcols" }, cols, doneCol))];
 }
 
-// 公司看板上的卡片：待处理、已派单的直接选司机派单
-function companyCard(o) {
-  const card = orderCard(o);
-  if (!["pending", "assigned"].includes(o.status) || !driversCache?.length) return card;
-  const wrap = h("div", { class: "ocard-wrap" }, card);
-  const sel = h("select", { class: "i", "aria-label": t("quick_assign"), "data-order": o.id },
-    h("option", { value: "" }, o.driver ? t("reassign_title") : t("choose_driver")),
-    driversCache.map((d) => h("option", { value: d.id }, d.name)));
-  const btn = h("button", { class: "btn primary", type: "button", "data-action": "quick-assign", onclick: async () => {
-    if (!sel.value) return toast(t("choose_driver_first"));
+// 看板卡片：客户和日期最醒目，货品一行排开，派单直接在卡片上选
+function boardCard(o) {
+  const live = o.order_items.filter((i) => !i.removed);
+  const totals = new Map();
+  for (const i of live) totals.set(i.unit, (totals.get(i.unit) || 0) + Number(i.qty));
+  const total = live.length > 1 ? t("total", { q: listJoin([...totals].map(([u, n]) => qu(Math.round(n * 100) / 100, u))) }) : null;
+  const canAssign = me.role === "company" && driversCache?.length;
+  const foot = h("div", { class: "bfoot" });
+  if (o.status === "pending" && canAssign) foot.append(assignRow(o));
+  else if (o.status === "assigned") foot.append(h("div", { class: "bdriver" }, h("span", {}, t("driver_is", { name: o.driver?.name || "" })),
+    canAssign ? h("button", { type: "button", class: "btn link", "data-action": "reassign", onclick: () => { foot.replaceChildren(assignRow(o)); foot.querySelector("select").focus(); } }, t("reassign_short")) : null));
+  else if (o.status === "delivering") foot.append(h("div", { class: "bdriver" }, timeEl(o.started_at, t("driver_left", { name: o.driver?.name || "", t: fmtTime(o.started_at) }))));
+  return h("article", { class: `bcard ${isLate(o) ? "late" : ""}`, "data-card": o.id },
+    h("div", { class: "bhead" }, h("a", { href: `#/order/${o.id}`, class: "cust" }, o.customer), dueChip(o)),
+    h("div", { class: "bitems" }, live.map((i) => h("span", {}, h("span", { class: "muted" }, i.spec || catLabel(i.category)), " ", h("b", {}, qu(i.qty, i.unit))))),
+    h("div", { class: "bmeta" }, h("span", {}, `#${o.id}`), h("span", {}, o.sales ? o.sales.name : t("company_direct")), total ? h("span", {}, total) : null,
+      h("span", {}, t("ordered_at", { t: "" }), timeEl(o.created_at)),
+      o.address ? null : h("span", { class: "chip warn" }, t("no_address_chip")),
+      o.modified_by ? h("span", { class: "chip warn" }, t("modified_by", { role: roleLabel(o.modified_by) })) : null,
+      o.has_issue ? h("span", { class: "chip bad" }, h("span", { class: "one-line" }, o.issue_note || t("has_issue"))) : null),
+    foot);
+}
+// 选好司机后才出现"派单"按钮，免得手滑派错
+function assignRow(o) {
+  const btn = h("button", { class: "btn primary", type: "button", "data-action": "quick-assign", hidden: true, onclick: async () => {
     btn.disabled = true;
-    try { await rpc("assign_driver", { p_order: o.id, p_driver: sel.value, p_via: null }); toast(t(o.sales ? "assigned_toast" : "assigned_toast_nosales")); route(); }
+    try { await rpc("assign_driver", { p_order: o.id, p_driver: sel.value, p_via: null }); toast(t(o.sales ? "assigned_toast" : "assigned_toast_nosales")); sel.value = ""; route({ keep: true }); }
     catch (e) { toast(errText(e)); btn.disabled = false; }
   } }, t("assign"));
-  wrap.append(h("div", { class: "quick-assign" }, sel, btn));
-  return wrap;
+  const sel = h("select", { class: "i", "aria-label": `${t("quick_assign")} #${o.id}`, "data-order": o.id, onchange: () => { btn.hidden = !sel.value; } },
+    h("option", { value: "" }, o.driver ? t("reassign_title") : t("choose_driver")),
+    driversCache.filter((d) => d.id !== o.driver?.id).map((d) => h("option", { value: d.id }, d.name)));
+  return h("div", { class: "quick-assign" }, sel, btn);
+}
+// 看板最上面一条公告
+function announceStrip(a) {
+  const post = me.role === "company" ? h("a", { href: "#/messages/announcements" }, a ? t("post_new_announcement") : t("post_announcement")) : null;
+  return h("section", { class: "ann-strip", "data-section": "announcement-bar", "aria-label": t("announcement") },
+    h("b", {}, t("announcement_short")),
+    a ? h("a", { href: "#/messages/announcements", class: "ann-line", title: `${a.author?.name || ""} ${fmtFull(a.created_at)}` }, a.body) : h("span", { class: "ann-line" }, t("ann_none")), post);
 }
 
-// ------------------------------------------------------------------ 新建订单（销售）
-function itemEditor(rows) {
+// ------------------------------------------------------------------ 查以前的订单（所有角色，只查得到自己能看的）
+const HISTORY_STATUS = { all: null, open: "open", delivered: "delivered", cancelled: "cancelled" };
+async function historyView(params) {
+  const q = params.get("q") || "", st = params.get("s") in HISTORY_STATUS ? params.get("s") : "all";
+  const PAGE = 30;
+  const load = async (before) => {
+    const ids = await rpc("search_orders", { p_q: q, p_before: before, p_limit: PAGE, p_status: HISTORY_STATUS[st] });
+    if (!ids.length) return [];
+    const { data, error } = await orderQuery().in("id", ids).order("id", { ascending: false });
+    if (error) throw error;
+    for (const o of data) o.order_items.sort((a, b) => a.position - b.position);
+    return data;
+  };
+  const list = h("div", { class: "list" });
+  const more = h("button", { class: "btn", type: "button", "data-action": "more", onclick: async () => {
+    more.disabled = true;
+    try { add(await load(last)); } catch (e) { toast(errText(e)); }
+    more.disabled = false;
+  } }, t("load_more"));
+  let last = null;
+  const add = (rows) => { list.append(...rows.map(orderCard)); last = rows.at(-1)?.id ?? last; more.hidden = rows.length < PAGE; };
+  const first = await load(null);
+  add(first);
+  if (!first.length) list.append(h("div", { class: "empty" }, q ? t("search_none", { q }) : t("no_orders")));
+  const link = (k) => `#/history?q=${encodeURIComponent(q)}&s=${k}`;
+  return h("div", { class: "narrow stack" }, backLink(),
+    h("h1", { style: "font-size:20px" }, q ? t("search_title", { q }) : t("all_orders")),
+    me.role === "sales" || me.role === "driver" ? searchBox(q) : null,
+    h("nav", { class: "filterbar", "aria-label": t("filters") }, Object.keys(HISTORY_STATUS).map((k) =>
+      h("a", { href: link(k), "aria-current": st === k ? "page" : null }, t(`h_${k}`)))),
+    list, more);
+}
+
+// ------------------------------------------------------------------ 新建订单（销售、公司）
+function itemEditor(rows, { min = 1, onChange = () => {} } = {}) {
   const box = h("div", { class: "stack" });
   const draw = () => {
     box.replaceChildren(...rows.map((r, idx) => {
-      const cat = h("select", { class: "i", "aria-label": t("category"), onchange: (e) => { r.category = e.target.value; r.unit = defaultUnit(r.category); draw(); } },
+      const cat = h("select", { class: "i", "aria-label": t("category"), onchange: (e) => { r.category = e.target.value; r.unit = defaultUnit(r.category); draw(); onChange(); } },
         CATS.map((k) => h("option", { value: k, selected: r.category === k }, catLabel(k))));
       return h("div", { class: "card", style: "padding:12px;gap:8px" },
         h("div", { class: "grid2" },
           h("label", { class: "f" }, t("category"), cat),
-          h("label", { class: "f" }, t("spec"), h("input", { class: "i", value: r.spec, placeholder: t("spec_ph"), oninput: (e) => (r.spec = e.target.value) }))),
+          h("label", { class: "f" }, t("spec"), h("input", { class: "i", value: r.spec, placeholder: t("spec_ph"), oninput: (e) => { r.spec = e.target.value; onChange(); } }))),
         h("div", { class: "row" },
-          h("label", { class: "f", style: "flex:1 1 120px" }, t("qty"), h("input", { class: "i", type: "number", inputmode: "decimal", min: "0", step: "any", value: r.qty, oninput: (e) => (r.qty = e.target.value) })),
-          h("label", { class: "f", style: "flex:1 1 90px" }, t("unit"), h("input", { class: "i", value: r.unit, oninput: (e) => (r.unit = e.target.value) })),
-          rows.length > 1 ? h("button", { type: "button", class: "btn link danger", style: "align-self:flex-end", onclick: () => { rows.splice(idx, 1); draw(); } }, t("delete")) : null));
-    }), h("div", { class: "row" }, CATS.map((k) =>
-      h("button", { type: "button", class: "btn", onclick: () => { rows.push({ category: k, spec: "", qty: "", unit: defaultUnit(k) }); draw(); } }, icon(I.plus, 14), catLabel(k)))));
+          h("label", { class: "f", style: "flex:1 1 120px" }, t("qty"), h("input", { class: "i", type: "number", inputmode: "decimal", min: "0", step: "any", value: r.qty, oninput: (e) => { r.qty = e.target.value; r.bad = e.target.validity.badInput; onChange(); } })),
+          h("label", { class: "f", style: "flex:1 1 90px" }, t("unit"), h("input", { class: "i", value: r.unit, oninput: (e) => { r.unit = e.target.value; onChange(); } })),
+          rows.length > min ? h("button", { type: "button", class: "btn link danger", style: "align-self:flex-end", onclick: () => { rows.splice(idx, 1); draw(); onChange(); } }, t("delete")) : null));
+    }), h("div", { class: "row", style: "gap:8px" }, h("span", { class: "small muted" }, t("add_item")), CATS.map((k) =>
+      h("button", { type: "button", class: "btn", "data-add": k, onclick: () => { rows.push({ category: k, spec: "", qty: "", unit: defaultUnit(k) }); draw(); onChange(); } }, icon(I.plus, 14), catLabel(k)))));
   };
   draw();
   return box;
 }
+// 检查货品：空行不算；写了规格没写数量、数量不对，都指出是第几项，不会悄悄丢掉
+function readRows(rows) {
+  const items = [];
+  for (const [i, r] of rows.entries()) {
+    const spec = r.spec.trim(), qty = String(r.qty).trim();
+    if (!spec && !qty && !r.bad) continue;
+    const item = dotless(catLabel(r.category), spec);
+    if (!qty) return { error: t(r.bad ? "row_bad_qty" : "row_no_qty", { n: i + 1, item }) };
+    if (!(Number(qty) > 0)) return { error: t("row_bad_qty", { n: i + 1, item }) };
+    items.push({ category: r.category, spec, qty: Number(qty), unit: r.unit.trim() });
+  }
+  return { items };
+}
+const dotless = (a, b) => `${a}${b ? " " + b : ""}`;
 
 async function newOrderView() {
-  if (me.role !== "sales" && me.role !== "company") { location.hash = "#/"; return; }
+  if (me.role !== "sales" && me.role !== "company") { location.hash = "#/"; return null; }
   const isCompany = me.role === "company";
+  // 没提交完的内容存在本机，回来接着填；7 天以上的不要了
+  let saved = store.get(draftKey());
+  if (saved && Date.now() - saved.at > 7 * 864e5) { store.del(draftKey()); saved = null; }
   let salesSel = null;
   if (isCompany) {
     const { data: reps } = await sb.from("profiles").select("id,name").eq("role", "sales").eq("active", true).order("name");
     salesSel = h("select", { class: "i", id: "salesrep" }, h("option", { value: "" }, t("sales_owner_none")),
-      (reps || []).map((r) => h("option", { value: r.id }, r.name)));
+      (reps || []).map((r) => h("option", { value: r.id, selected: saved?.sales_id === r.id }, r.name)));
   }
   const files = [];
-  const rows = [{ category: "oil", spec: "", qty: "", unit: defaultUnit("oil") }];
+  const key = saved?.key || crypto.randomUUID();   // 这次提交的编号：重试时服务器认得出是同一张单
+  const rows = saved?.rows?.length ? saved.rows : [{ category: "oil", spec: "", qty: "", unit: defaultUnit("oil") }];
   const thumbs = h("div", { class: "photos" });
   const drawThumbs = () => thumbs.replaceChildren(
     ...files.map((f, i) => h("div", { class: "photo-wrap" }, h("img", { class: "photo", src: URL.createObjectURL(f), alt: t("order_photo_n", { n: i + 1 }) }),
       h("button", { type: "button", "aria-label": t("remove_photo"), onclick: () => { files.splice(i, 1); drawThumbs(); } }, "×"))),
     h("label", { class: "photo-add" }, icon(I.cam, 24), files.length ? t("add_another") : t("take_photo"), pickPhotos((fs) => { files.push(...fs); drawThumbs(); })));
   drawThumbs();
+  const sv = saved?.f || {};
   const f = {
-    customer: h("input", { class: "i", required: true }), address: h("input", { class: "i" }),
-    contact: h("input", { class: "i", placeholder: t("contact_ph") }), due: h("input", { class: "i", type: "date", min: today() }),
-    note: h("textarea", { class: "i" }),
+    customer: h("input", { class: "i", required: true, value: sv.customer || "" }), address: h("input", { class: "i", value: sv.address || "" }),
+    contact: h("input", { class: "i", placeholder: t("contact_ph"), value: sv.contact || "" }), due: h("input", { class: "i", type: "date", min: today(), value: sv.due || "" }),
+    note: h("textarea", { class: "i", value: sv.note || "" }),
   };
+  const saveDraft = () => {
+    const vals = Object.fromEntries(Object.entries(f).map(([k, el]) => [k, el.value]));
+    if (Object.values(vals).some((v) => v.trim()) || rows.some((r) => r.spec.trim() || String(r.qty).trim())) {
+      store.set(draftKey(), { key, at: Date.now(), rows, f: vals, sales_id: salesSel?.value || null });
+    } else store.del(draftKey());
+  };
+  for (const el of Object.values(f)) el.addEventListener("input", saveDraft);
+  salesSel?.addEventListener("change", saveDraft);
+
   const err = h("div", { class: "err", role: "alert", hidden: true });
+  const fail = (...msg) => { err.replaceChildren(...msg); err.hidden = false; err.scrollIntoView({ block: "nearest" }); };
   const btnText = isCompany ? t("save_order") : t("send_to_company");
   const btn = h("button", { class: "btn primary big", type: "submit" }, btnText);
   const form = h("form", { class: "narrow stack", novalidate: true, onsubmit: async (e) => {
     e.preventDefault(); err.hidden = true;
-    const items = rows.filter((r) => r.qty !== "" && Number(r.qty) > 0).map((r) => ({ ...r, qty: Number(r.qty) }));
-    if (!f.customer.value.trim()) { err.textContent = t("need_customer"); err.hidden = false; return; }
-    if (!items.length) { err.textContent = t("need_item"); err.hidden = false; return; }
+    if (!f.customer.value.trim()) return fail(t("need_customer"));
+    const { items, error } = readRows(rows);
+    if (error) return fail(error);
+    if (!items.length) return fail(t("need_item"));
     btn.disabled = true; btn.textContent = t("submitting");
+    let id;
     try {
-      const id = await rpc("submit_order", { p: {
+      id = await rpc("submit_order", { p: {
         customer: f.customer.value.trim(), address: f.address.value.trim(), contact: f.contact.value.trim(),
-        due_date: f.due.value || null, note: f.note.value.trim(), items, sales_id: salesSel?.value || null }, p_via: null });
-      for (const file of files) await uploadPhoto(id, "order", file);
-      toast(isCompany ? t("order_saved", { id }) : t("order_sent", { id }));
-      location.hash = `#/order/${id}`;
-    } catch (ex) { err.textContent = errText(ex); err.hidden = false; btn.disabled = false; btn.textContent = btnText; }
+        due_date: f.due.value || null, note: f.note.value.trim(), items, sales_id: salesSel?.value || null, client_key: key }, p_via: null });
+    } catch (ex) {
+      btn.disabled = false; btn.textContent = btnText;
+      if (ex.hint === "duplicate_changed") {
+        // 上次其实已经提交成功，只是没收到回应；现在内容不同，带他去改那张单
+        const dup = JSON.parse(ex.details || "{}").id;
+        store.del(draftKey());
+        return fail(errText(ex), " ", h("a", { href: `#/order/${dup}/edit` }, t("edit_title", { id: dup })));
+      }
+      return fail(errText(ex));
+    }
+    store.del(draftKey());
+    await sendPhotos(id, files, isCompany);
   } },
     backLink(),
     h("h1", { style: "font-size:20px" }, t("new_order")),
+    saved ? h("div", { class: "info row", "data-section": "draft", style: "justify-content:space-between;gap:4px 12px" }, h("span", {}, t("draft_restored")),
+      h("button", { type: "button", class: "btn link", onclick: () => { store.del(draftKey()); route(); } }, t("draft_clear"))) : null,
     isCompany ? h("p", { class: "small muted", style: "margin:0" }, t("phone_order_hint")) : null,
     // 销售在手机上先拍照；公司多半在电脑上录入，照片放最后、可选
     isCompany ? null : h("section", { class: "stack" }, h("h2", { class: "small muted" }, t("step_photos")), thumbs),
-    h("section", { class: "stack" }, h("h2", { class: "small muted" }, isCompany ? t("step_items_c") : t("step_items")), itemEditor(rows)),
+    h("section", { class: "stack" }, h("h2", { class: "small muted" }, isCompany ? t("step_items_c") : t("step_items")), itemEditor(rows, { onChange: saveDraft })),
     h("section", { class: "card" }, h("h2", { class: "small muted" }, isCompany ? t("step_delivery_c") : t("step_delivery")),
       isCompany ? h("label", { class: "f", for: "salesrep" }, t("sales_owner"), salesSel, h("span", { class: "tiny" }, t("sales_owner_hint"))) : null,
       h("label", { class: "f" }, t("customer_req"), f.customer), h("label", { class: "f" }, t("address"), f.address),
@@ -402,26 +573,49 @@ async function newOrderView() {
     err,
     h("div", { class: "dock" }, btn),
   );
-  shell(form);
+  return form;
+}
+// 订单已经建好，接着传照片。传不上去时只重传剩下的照片，绝不会再建一张单
+async function sendPhotos(id, files, isCompany) {
+  const done = () => { toast(isCompany ? t("order_saved", { id }) : t("order_sent", { id })); location.hash = `#/order/${id}`; };
+  let ex = null;
+  while (files.length) {
+    try { await uploadPhoto(id, "order", files[0]); files.shift(); }
+    catch (e) { ex = e; break; }
+  }
+  if (!files.length) return done();
+  const retry = h("button", { class: "btn primary big", type: "button", "data-action": "retry-photos", onclick: async () => {
+    retry.disabled = true; retry.textContent = t("uploading");
+    await sendPhotos(id, files, isCompany);
+  } }, t("retry_photos", { n: files.length }));
+  show(h("div", { class: "narrow stack", "data-state": "photos-left" },
+    h("h1", { style: "font-size:20px" }, t("order_created", { id })),
+    h("div", { class: "err", role: "alert" }, t("photos_left", { n: files.length }), " ", errText(ex)),
+    h("div", { class: "photos" }, files.map((f, i) => h("img", { class: "photo", src: URL.createObjectURL(f), alt: t("order_photo_n", { n: i + 1 }) }))),
+    retry, h("a", { href: `#/order/${id}`, class: "btn" }, t("skip_photos"))));
 }
 
 // ------------------------------------------------------------------ 订单详情
 async function orderView(id) {
   const d = await rpc("order_detail", { p_order: id, p_lang: getLang() });
-  if (!d) { shell(h("div", { class: "narrow stack" }, backLink(), h("div", { class: "err" }, t("not_found_order", { id })))); return; }
+  if (!d) return h("div", { class: "narrow stack" }, backLink(), h("div", { class: "err" }, t("not_found_order", { id })));
   const urls = await signedUrls(d.photos.map((p) => p.path));
   if (me.role === "driver") return driverView(d, urls);
 
   const open = !["delivered", "cancelled"].includes(d.status);
-  const canEdit = (me.role === "company" && open) || (me.role === "sales" && d.status === "pending" && d.sales?.id === me.id);
+  // 公司：没取消的都能改，已送达的也能改；销售：公司处理之前
+  const canEdit = (me.role === "company" && d.status !== "cancelled") || (me.role === "sales" && d.status === "pending" && d.sales?.id === me.id);
   const head = h("div", { class: "row" },
     h("span", { class: "muted small" }, `#${d.id}`), h("h1", { style: "font-size:20px" }, d.customer),
-    statusChip(d), flagChips(d), h("span", { class: "spacer" }),
+    statusChip(d), dueChip(d), flagChips(d), h("span", { class: "spacer" }),
     canEdit ? h("a", { href: `#/order/${d.id}/edit`, class: "btn" }, t("edit_order")) : null,
+    me.role === "company" && d.status === "delivered" ? h("a", { href: `#/order/${d.id}/undo`, class: "btn danger", "data-action": "undo" }, t("undo_delivery")) : null,
     me.role === "company" && open ? h("a", { href: `#/order/${d.id}/cancel`, class: "btn danger", "data-action": "cancel" }, t("cancel_order")) : null);
 
   const actions = [];
   if (d.status === "cancelled") actions.push(h("div", { class: "err", "data-state": "cancelled" }, t("cancelled_info", { t: fmtFull(d.cancelled_at), r: d.cancel_reason })));
+  const undone = undoneNote(d);
+  if (undone) actions.push(undone);
   if (me.role === "company" && ["pending", "assigned"].includes(d.status)) actions.push(await assignBox(d));
   if (me.role === "company" && d.has_issue) actions.push(h("div", { class: "card" }, h("h2", {}, t("issue_title")),
     h("div", { class: "note" }, d.issue_note || t("issue_default")),
@@ -429,9 +623,15 @@ async function orderView(id) {
       try { await rpc("resolve_issue", { p_order: d.id, p_note: null, p_via: null }); toast(t("resolved")); route(); } catch (e) { toast(errText(e)); }
     } }, t("mark_resolved"))));
 
-  shell(h("div", { class: "page" }, backLink(), h("div", { class: "split" },
+  return h("div", { class: "page" }, backLink(), h("div", { class: "split" },
     h("div", { class: "main" }, head, ...actions, itemsCard(d), infoCard(d), logCard(d)),
-    h("aside", { class: "side" }, stepsCard(d), photosCard(d, urls)))));
+    h("aside", { class: "side" }, stepsCard(d), photosCard(d, urls))));
+}
+// 送达被公司撤回过、还没重新送达：把原因写在最上面
+function undoneNote(d) {
+  if (!["assigned", "delivering"].includes(d.status)) return null;
+  const ev = d.timeline.filter((e) => e.type === "undelivered").at(-1);
+  return ev ? h("div", { class: "note", "data-state": "undone" }, ev.summary) : null;
 }
 
 function itemsCard(d) {
@@ -481,7 +681,8 @@ function photosCard(d, urls) {
     const list = d.photos.filter((p) => p.kind === kind);
     return h("div", { class: "stack", style: "gap:6px" }, h("span", { class: "small muted" }, title),
       list.length ? h("div", { class: "photos" }, list.map((p) => h("a", { href: urls[p.path] || "#", target: "_blank", rel: "noopener" },
-        h("img", { class: "photo", src: urls[p.path] || "", alt: title, loading: "lazy" })))) : h("span", { class: "tiny muted" }, t("none_yet")));
+        h("img", { class: `photo ${p.voided ? "voided" : ""}`, src: urls[p.path] || "", alt: title, loading: "lazy" }),
+        p.voided ? h("span", { class: "tiny muted", style: "display:block;text-align:center" }, t("voided")) : null))) : h("span", { class: "tiny muted" }, t("none_yet")));
   };
   const canAdd = (me.role === "company" && !["delivered", "cancelled"].includes(d.status)) || (me.role === "sales" && d.status === "pending");
   return h("section", { class: "card" }, h("h2", {}, t("photos")), group("order", t("order_photos")), group("signoff", t("signoff_photos")),
@@ -507,7 +708,7 @@ async function assignBox(d) {
 // 常用原因：点一下填进输入框
 function reasonChips(target, keys) {
   return h("div", { class: "row", style: "gap:8px" }, h("span", { class: "tiny muted" }, t("quick_reasons")),
-    keys.map((k) => h("button", { type: "button", class: "chip-btn", onclick: () => { target.value = t(k); target.focus(); } }, t(k))));
+    keys.map((k) => h("button", { type: "button", class: "chip-btn", onclick: () => { target.value = t(k); target.dispatchEvent(new Event("input")); target.focus(); } }, t(k))));
 }
 
 // 拍签收照片后直接确认送达
@@ -540,12 +741,12 @@ function driverCard(o) {
     route();
   } }, t("go")));
   if (o.status === "delivering") act.push(photoDeliverButton(o));
-  return h("div", { class: "ocard" },
+  return h("div", { class: `ocard ${isLate(o) ? "late" : ""}` },
     h("div", { class: "meta" }, h("span", {}, `#${o.id}`), statusChip(o)),
     h("a", { href: `#/order/${o.id}`, class: "cust", style: "color:var(--text);text-decoration:none;font-size:17px" }, o.customer, " ›"),
     o.address ? h("div", {}, o.address) : null,
     h("div", { class: "items" }, items.map((x) => h("div", {}, x))),
-    h("div", { class: "row", style: "gap:6px" }, flagChips(o), o.due_date ? h("span", { class: "tiny muted" }, t("due_on", { d: o.due_date })) : null),
+    h("div", { class: "row", style: "gap:6px" }, dueChip(o), flagChips(o)),
     o.note ? h("div", { class: "info small" }, t("note_is", { n: o.note })) : null,
     act.length ? h("div", { class: "card-actions" }, act) : null);
 }
@@ -553,7 +754,7 @@ function driverCard(o) {
 // ------------------------------------------------------------------ 司机送货单
 function driverView(d, urls) {
   const active = ["assigned", "delivering"].includes(d.status);
-  const signoffs = d.photos.filter((p) => p.kind === "signoff");
+  const signoffs = d.photos.filter((p) => p.kind === "signoff" && !p.voided);
   const dock = h("div", { class: "dock" });
   const act = (fn, msg) => async () => { try { await fn(); toast(msg); route(); } catch (e) { toast(errText(e)); } };
   if (d.status === "assigned") dock.append(h("button", { class: "btn primary big", type: "button", "data-action": "start",
@@ -568,9 +769,10 @@ function driverView(d, urls) {
       h("button", { class: "btn", type: "button", "data-action": "issue", onclick: () => issueDialog(d) }, t("report_issue"))));
   }
   const tel = (d.contact.match(/[+\d][\d\s()-]{6,}/) || [])[0];
-  shell(h("div", { class: "narrow stack" },
+  return h("div", { class: "narrow stack" },
     backLink("#/", t("my_deliveries")),
-    h("div", { class: "row" }, h("h1", { style: "font-size:20px" }, t("delivery_no", { id: d.id })), statusChip(d), flagChips(d)),
+    h("div", { class: "row" }, h("h1", { style: "font-size:20px" }, t("delivery_no", { id: d.id })), statusChip(d), dueChip(d), flagChips(d)),
+    undoneNote(d),
     h("div", { class: "tiny muted row", style: "gap:4px 12px" },
       d.assigned_at ? h("span", {}, t("ts_assigned", { t: "" }), timeEl(d.assigned_at, fmtFull(d.assigned_at))) : null,
       d.started_at ? h("span", {}, t("ts_started", { t: "" }), timeEl(d.started_at, fmtFull(d.started_at))) : null),
@@ -592,16 +794,16 @@ function driverView(d, urls) {
       h("div", { class: "photos" }, signoffs.map((p) => h("img", { class: "photo", src: urls[p.path] || "", alt: t("signoff_photos") })))) : null,
     d.status === "delivered" ? h("div", { class: "info", "data-state": "delivered" }, t("delivered_at", { t: fmtTime(d.delivered_at) })) : null,
     d.status === "cancelled" ? h("div", { class: "err", "data-state": "cancelled" }, t("cancelled_info", { t: fmtFull(d.cancelled_at), r: d.cancel_reason })) : null,
-    dock));
+    dock);
 }
 function issueDialog(d) {
   const ta = h("textarea", { class: "i", id: "issue", placeholder: t("issue_ph") });
-  shell(h("div", { class: "narrow stack" }, backLink(`#/order/${d.id}`, t("back_to_delivery")),
+  show(h("div", { class: "narrow stack", "data-hold": "" }, h("button", { type: "button", class: "btn link", style: "padding-left:0;align-self:flex-start", onclick: () => route() }, icon(I.back, 16), t("back_to_delivery")),
     h("h1", { style: "font-size:20px" }, t("issue_page_title", { id: d.id })),
     h("label", { class: "f", for: "issue" }, t("issue_question"), ta),
     reasonChips(ta, ["r_not_home", "r_wrong_address", "r_refused", "r_damaged"]),
     h("button", { class: "btn primary big", type: "button", onclick: async () => {
-      try { await rpc("report_issue", { p_order: d.id, p_note: ta.value, p_via: null }); toast(t("issue_sent")); location.hash = `#/order/${d.id}`; route(); }
+      try { await rpc("report_issue", { p_order: d.id, p_note: ta.value, p_via: null }); toast(t("issue_sent")); route(); }
       catch (e) { toast(errText(e)); }
     } }, t("send"))));
 }
@@ -619,7 +821,7 @@ function stepper(i) {
 // ------------------------------------------------------------------ 修改订单
 async function editView(id) {
   const d = await rpc("order_detail", { p_order: id, p_lang: getLang() });
-  if (!d) { location.hash = "#/"; return; }
+  if (!d) { location.hash = "#/"; return null; }
   const isDriver = me.role === "driver";
   const items = d.items.filter((i) => !i.removed).map((i) => ({ ...i, newQty: fmtQty(i.qty), remove: false }));
   const adds = [];
@@ -636,22 +838,26 @@ async function editView(id) {
       stepper(i),
       h("span", { class: "muted", style: "min-width:24px" }, i.unit),
       h("button", { type: "button", class: "btn link danger", onclick: () => { i.remove = !i.remove; drawItems(); } }, i.remove ? t("restore") : t("delete")))),
-    adds.length ? h("div", { class: "small muted" }, t("new_items")) : null,
-    adds.length ? itemEditor(adds) : null,
-    h("button", { type: "button", class: "btn", onclick: () => { adds.push({ category: "oil", spec: "", qty: "", unit: defaultUnit("oil") }); drawItems(); } }, icon(I.plus, 14), t("add_item")));
+    addBox);
+  const addBox = itemEditor(adds, { min: 0 });
   drawItems();
 
   const save = h("button", { class: "btn primary big", type: "button", onclick: async () => {
     err.hidden = true;
     const ch = { items: [], fields: {} };
+    const fail = (m) => { err.textContent = m; err.hidden = false; err.scrollIntoView({ block: "nearest" }); };
     for (const i of items) {
-      if (i.remove) ch.items.push({ id: i.id, remove: true });
-      else if (Number(i.newQty) !== Number(i.qty)) ch.items.push({ id: i.id, qty: Number(i.newQty) });
+      if (i.remove) { ch.items.push({ id: i.id, remove: true }); continue; }
+      // 数量空着不当成 0：要么填数字，要么点删除
+      if (String(i.newQty).trim() === "" || !(Number(i.newQty) >= 0)) return fail(t("qty_empty", { item: dotless(catLabel(i.category), i.spec) }));
+      if (Number(i.newQty) !== Number(i.qty)) ch.items.push({ id: i.id, qty: Number(i.newQty) });
     }
-    for (const a of adds) if (Number(a.qty) > 0) ch.items.push({ add: { ...a, qty: Number(a.qty) } });
+    const added = readRows(adds);
+    if (added.error) return fail(added.error);
+    for (const a of added.items) ch.items.push({ add: a });
     if (!isDriver) for (const [k, el] of Object.entries(fieldInputs)) if (el.value.trim() !== (fields[k] || "")) ch.fields[k] = el.value.trim();
-    if (!ch.items.length && !Object.keys(ch.fields).length) { err.textContent = t("nothing_changed"); err.hidden = false; return; }
-    if (me.role !== "sales" && !reason.value.trim()) { err.textContent = t("need_reason"); err.hidden = false; return; }
+    if (!ch.items.length && !Object.keys(ch.fields).length) return fail(t("nothing_changed"));
+    if (me.role !== "sales" && !reason.value.trim()) return fail(t("need_reason"));
     save.disabled = true;
     try {
       const n = await rpc("modify_order", { p_order: d.id, p_changes: ch, p_reason: reason.value.trim() || null, p_via: null });
@@ -664,8 +870,9 @@ async function editView(id) {
     fieldInputs[k] = k === "note" ? h("textarea", { class: "i", value: fields[k] }) : h("input", { class: "i", type: k === "due_date" ? "date" : "text", value: fields[k] });
     fieldInputs[k].dataset.label = t(label);
   }
-  shell(h("div", { class: "narrow stack" }, backLink(`#/order/${d.id}`, t("cancel")),
+  return h("div", { class: "narrow stack" }, backLink(`#/order/${d.id}`, t("cancel")),
     h("h1", { style: "font-size:20px" }, t("edit_title", { id: d.id })),
+    d.status === "delivered" ? h("div", { class: "note" }, t("edit_delivered_notice")) : null,
     h("div", { class: "info" }, t("edit_notice")),
     h("section", { class: "card" }, h("h2", {}, t("items")), itemRows),
     isDriver ? null : h("section", { class: "card" }, h("h2", {}, t("delivery_info")),
@@ -673,44 +880,51 @@ async function editView(id) {
     h("section", { class: "card" }, h("label", { class: "f", for: "reason" }, me.role === "sales" ? t("reason_optional") : t("reason_required"), reason),
       me.role === "driver" ? reasonChips(reason, ["r_customer_less", "r_customer_more", "r_out_of_stock", "r_damaged"])
         : me.role === "company" ? reasonChips(reason, ["r_out_of_stock", "r_customer_request", "r_entry_error"]) : null),
-    err, h("div", { class: "dock" }, save)));
+    err, h("div", { class: "dock" }, save));
 }
 
-// ------------------------------------------------------------------ 取消订单（公司）
-async function cancelView(id) {
+// ------------------------------------------------------------------ 取消订单、撤回送达（公司）：都要写原因
+const REASON_PAGES = {
+  cancel: { rpc: "cancel_order", need: "cancel_reason_required", back: "keep_order", title: "cancel_title", notice: "cancel_notice", label: "cancel_reason",
+    chips: ["r_not_wanted", "r_duplicate", "r_out_of_stock", "r_reschedule"], ok: "confirm_cancel", toast: "cancelled_toast" },
+  undo: { rpc: "undo_delivery", need: "undo_reason_required", back: "keep_delivered", title: "undo_title", notice: "undo_notice", label: "undo_reason",
+    chips: ["r_tapped_wrong", "r_wrong_place", "r_short", "r_bad_photo"], ok: "confirm_undo", toast: "undone_toast" },
+};
+async function reasonView(kind, id) {
+  const P = REASON_PAGES[kind];
   const d = await rpc("order_detail", { p_order: id, p_lang: getLang() });
-  if (!d || me.role !== "company") { location.hash = "#/"; return; }
-  const ta = h("textarea", { class: "i", id: "creason" });
+  if (!d || me.role !== "company") { location.hash = "#/"; return null; }
   const err = h("div", { class: "err", role: "alert", hidden: true });
-  shell(h("div", { class: "narrow stack" }, backLink(`#/order/${id}`, t("keep_order")),
-    h("h1", { style: "font-size:20px" }, t("cancel_title", { id })),
-    h("div", { class: "card" }, h("strong", {}, d.customer), h("div", { class: "small muted" }, itemsText(d.items).join("、"))),
-    h("div", { class: "note" }, t("cancel_notice")),
-    h("label", { class: "f", for: "creason" }, t("cancel_reason"), ta),
-    reasonChips(ta, ["r_not_wanted", "r_duplicate", "r_out_of_stock", "r_reschedule"]),
+  const ta = h("textarea", { class: "i", id: "creason", oninput: () => { err.hidden = true; } });
+  return h("div", { class: "narrow stack" }, backLink(`#/order/${id}`, t(P.back)),
+    h("h1", { style: "font-size:20px" }, t(P.title, { id })),
+    h("div", { class: "card" }, h("strong", {}, d.customer), h("div", { class: "small muted" }, listJoin(itemsText(d.items)))),
+    h("div", { class: "note" }, t(P.notice)),
+    h("label", { class: "f", for: "creason" }, t(P.label), ta),
+    reasonChips(ta, P.chips),
     err,
-    h("button", { class: "btn primary big", type: "button", "data-action": "confirm-cancel", style: "background:var(--bad);border-color:var(--bad)", onclick: async (e) => {
+    h("button", { class: "btn primary big", type: "button", "data-action": `confirm-${kind}`, style: "background:var(--bad);border-color:var(--bad)", onclick: async (e) => {
       const btn = e.currentTarget;
       err.hidden = true;
-      if (!ta.value.trim()) { err.textContent = errText({ hint: "cancel_reason_required" }); err.hidden = false; return; }
+      if (!ta.value.trim()) { err.textContent = errText({ hint: P.need }); err.hidden = false; return; }
       btn.disabled = true;
-      try { await rpc("cancel_order", { p_order: id, p_reason: ta.value.trim(), p_via: null }); toast(t("cancelled_toast")); location.hash = `#/order/${id}`; }
+      try { await rpc(P.rpc, { p_order: id, p_reason: ta.value.trim(), p_via: null }); toast(t(P.toast)); location.hash = `#/order/${id}`; }
       catch (ex) { err.textContent = errText(ex); err.hidden = false; btn.disabled = false; }
-    } }, t("confirm_cancel"))));
+    } }, t(P.ok)));
 }
 
 // ------------------------------------------------------------------ 通知
 async function notificationsView() {
   const list = (await rpc("my_notifications", { p_unread_only: false, p_limit: 100, p_lang: getLang() })).filter((n) => !n.message_id);
   const unreadIds = list.filter((n) => !n.read_at).map((n) => n.event_id);
-  shell(h("div", { class: "narrow stack" },
+  return h("div", { class: "narrow stack" },
     h("div", { class: "row" }, h("h1", { style: "font-size:20px" }, t("notifications")), h("span", { class: "spacer" }),
       unreadIds.length ? h("button", { class: "btn", type: "button", onclick: async () => { await rpc("mark_read", { p_event_ids: unreadIds }); await refreshUnread(); route(); } }, t("mark_all_read")) : null),
     h("div", { class: "list" }, list.length ? list.map((n) => h("a", {
       href: `#/order/${n.order_id}`, class: `notice ${n.read_at ? "" : "unread"}`,
       onclick: () => { if (!n.read_at) rpc("mark_read", { p_event_ids: [n.event_id] }).then(refreshUnread); },
     }, h("span", {}, n.summary), h("span", { class: "tiny muted" }, `${n.actor_name || ""} · ${viaText(n.via)} · `, timeEl(n.created_at))))
-      : h("div", { class: "empty" }, t("no_notifications")))));
+      : h("div", { class: "empty" }, t("no_notifications"))));
 }
 async function refreshUnread() {
   try {
@@ -722,6 +936,7 @@ async function refreshUnread() {
     const n = list.filter((x) => !x.message_id).length, m = list.filter((x) => x.message_id).length;
     if (n !== unread) { unread = n; setBadge("#/notifications", "notifications_label", n); }
     if (m !== unreadMsg) { unreadMsg = m; setBadge("#/messages", "messages_label", m); }
+    document.title = n + m ? `(${n + m}) ${t("app_name")}` : t("app_name");   // 电脑上开着别的标签页也看得到
   } catch { /* 网络不好时下次再试 */ }
 }
 
@@ -731,21 +946,24 @@ async function latestAnnouncement() {
   const { data } = await sb.from("messages").select(MSG_SELECT).eq("kind", "announcement").order("created_at", { ascending: false }).limit(1);
   return data?.[0] || null;
 }
-// 看板和首页最上面的公告条
-async function announcementBar() {
-  const a = await latestAnnouncement();
-  const company = me.role === "company" || me.role === "admin";
-  if (!a && !company) return unreadMsg ? h("a", { href: "#/messages", class: "info", "data-section": "announcement-bar" }, t("msg_unread_link", { n: unreadMsg })) : null;
+// 销售、司机首页最上面的公告
+function announcementBar(a) {
+  if (!a) return unreadMsg ? h("a", { href: "#/messages", class: "info", "data-section": "announcement-bar" }, t("msg_unread_link", { n: unreadMsg })) : null;
   return h("section", { class: "ann-bar", "data-section": "announcement-bar", "aria-labelledby": "ann-h" },
     h("div", { class: "ann-text" },
-      h("div", { class: "row", style: "gap:8px" }, h("h2", { id: "ann-h" }, t("announcement")), company ? h("span", { class: "chip blue" }, t("ann_everyone")) : null),
-      a ? [h("p", { class: "ann-body" }, a.body), h("span", { class: "tiny muted" }, `${a.author?.name || ""} · ${viaText(a.via)} · `, timeEl(a.created_at))]
-        : h("p", { class: "ann-body muted" }, t("ann_none")),
-      !company && unreadMsg ? h("a", { href: "#/messages", class: "small" }, t("msg_unread_link", { n: unreadMsg })) : null),
-    company ? h("div", { class: "row", style: "gap:8px" },
-      h("a", { href: "#/messages", class: "btn" }, unreadMsg ? t("view_messages_n", { n: unreadMsg }) : t("view_messages")),
-      me.role === "company" ? h("a", { href: "#/messages/announcements", class: "btn primary" }, t("post_announcement")) : null) : null);
+      h("h2", { id: "ann-h" }, t("announcement")),
+      h("p", { class: "ann-body" }, a.body), h("span", { class: "tiny muted" }, `${a.author?.name || ""} · ${viaText(a.via)} · `, timeEl(a.created_at)),
+      unreadMsg ? h("a", { href: "#/messages", class: "small" }, t("msg_unread_link", { n: unreadMsg })) : null));
 }
+// 一条对话：取最新的 200 条，再按先后排好
+async function loadThread(uid) {
+  const { data, error } = await sb.from("messages").select(MSG_SELECT).eq("thread_user", uid).order("id", { ascending: false }).limit(200);
+  if (error) throw error;
+  return data.reverse();
+}
+const threadBox = (rows) => h("div", { class: "thread", "data-section": "thread", "data-scroll-end": "" },
+  rows.length >= 200 ? h("div", { class: "tiny muted", style: "text-align:center" }, t("msg_recent_only")) : null,
+  rows.length ? rows.map(msgBubble) : h("div", { class: "empty" }, t("msg_none_yet")));
 function msgBubble(x) {
   const mine = x.author?.id === me.id || (me.role === "company" && x.author?.role === "company");
   return h("div", { class: `msg ${mine ? "mine" : ""}` },
@@ -771,19 +989,19 @@ function composer(labelText, btnText, send) {
 async function messagesView(sub) {
   const company = me.role === "company" || me.role === "admin";
   if (!company) {
-    const [{ data: anns }, { data: mine }] = await Promise.all([
+    const [{ data: anns }, mine] = await Promise.all([
       sb.from("messages").select(MSG_SELECT).eq("kind", "announcement").order("created_at", { ascending: false }).limit(20),
-      sb.from("messages").select(MSG_SELECT).eq("thread_user", me.id).order("created_at").limit(200),
+      loadThread(me.id),
     ]);
     if (unreadMsg) { await rpc("mark_messages_read", { p_thread: null, p_announcements: false }); await refreshUnread(); }
-    return shell(h("div", { class: "narrow stack" }, backLink("#/", t("back")),
+    return h("div", { class: "narrow stack" }, backLink("#/", t("back")),
       h("h1", { style: "font-size:20px" }, t("messages")),
       h("h2", { class: "small muted" }, t("announcement")),
       h("div", { class: "list" }, anns?.length ? anns.map(annItem) : h("div", { class: "empty" }, t("ann_none"))),
       h("div", { class: "row", style: "justify-content:space-between" }, h("h2", { class: "small muted" }, t("me_and_company")), h("span", { class: "chip" }, t("private_to_company"))),
-      h("div", { class: "thread", "data-section": "thread" }, mine?.length ? mine.map(msgBubble) : h("div", { class: "empty" }, t("msg_none_yet"))),
+      threadBox(mine),
       composer(t("write_to_company"), t("send"), (body) => rpc("post_message", { p_body: body, p_to: null, p_announcement: false, p_via: null })),
-      h("p", { class: "tiny muted", style: "margin:0" }, t("msg_agent_hint"))));
+      h("p", { class: "tiny muted", style: "margin:0" }, t("msg_agent_hint")));
   }
   const threads = await rpc("message_threads", {});
   const pick = sub || "announcements";
@@ -796,9 +1014,9 @@ async function messagesView(sub) {
     threads.map((x) => h("a", { href: `#/messages/${x.user_id}`, class: "who-row", "aria-current": pick === x.user_id ? "page" : null },
       h("span", { class: "avatar" }, (x.name || "?").slice(0, 1)),
       h("span", { class: "who-text" },
-        h("span", { class: "row", style: "justify-content:space-between;gap:8px;flex-wrap:nowrap" }, h("b", {}, x.name), x.last_at ? h("span", { class: "tiny muted" }, timeEl(x.last_at)) : null),
+        h("span", { class: "row", style: "justify-content:space-between;gap:8px;flex-wrap:nowrap" }, h("b", { class: "one-line" }, x.name, x.active === false ? h("span", { class: "tiny muted", style: "font-weight:400" }, ` (${t("disabled_badge")})`) : null), x.last_at ? h("span", { class: "tiny muted", style: "flex:none" }, timeEl(x.last_at)) : null),
         h("span", { class: "small muted one-line" }, x.last_body || roleLabel(x.role))),
-      x.unread ? h("span", { class: "count" }, x.unread) : null)));
+      x.unread && x.user_id !== pick ? h("span", { class: "count" }, x.unread) : null)));
   let panel;
   if (!sel) {
     const { data: anns } = await sb.from("messages").select(MSG_SELECT).eq("kind", "announcement").order("created_at", { ascending: false }).limit(50);
@@ -808,17 +1026,17 @@ async function messagesView(sub) {
       me.role === "company" ? composer(t("post_announcement_label"), t("post_announcement"), (body) => rpc("post_message", { p_body: body, p_to: null, p_announcement: true, p_via: null })) : null,
       h("div", { class: "list" }, anns?.length ? anns.map(annItem) : h("div", { class: "empty" }, t("ann_none"))));
   } else {
-    const { data: rows } = await sb.from("messages").select(MSG_SELECT).eq("thread_user", sel.user_id).order("created_at").limit(200);
+    const rows = await loadThread(sel.user_id);
     if (sel.unread) await rpc("mark_messages_read", { p_thread: sel.user_id, p_announcements: false });
     panel = h("section", { class: "card thread-card", "aria-labelledby": "th-h" },
       h("div", { class: "row" }, h("h2", { id: "th-h", style: "font-size:16px" }, sel.name), h("span", { class: "chip" }, t("private_between", { name: sel.name }))),
-      h("div", { class: "thread", "data-section": "thread" }, rows?.length ? rows.map(msgBubble) : h("div", { class: "empty" }, t("msg_none_yet"))),
-      me.role === "company" ? composer(t("reply_to", { name: sel.name }), t("send_to", { name: sel.name }),
+      threadBox(rows),
+      sel.active === false ? h("div", { class: "info" }, t("msg_user_inactive")) : me.role === "company" ? composer(t("reply_to", { name: sel.name }), t("send_to", { name: sel.name }),
         (body) => rpc("post_message", { p_body: body, p_to: sel.user_id, p_announcement: false, p_via: null }))
         : h("div", { class: "info" }, t("admin_messages_read_only")));
   }
   await refreshUnread();
-  shell(h("div", { class: "page stack" }, h("h1", { style: "font-size:20px" }, t("messages")), h("div", { class: "split" }, h("div", { class: "side", style: "flex:1 1 280px;max-width:360px" }, nav), h("div", { class: "main" }, panel))));
+  return h("div", { class: "page stack" }, h("h1", { style: "font-size:20px" }, t("messages")), h("div", { class: "split" }, h("div", { class: "side thread-nav" }, nav), h("div", { class: "main" }, panel)));
 }
 
 // ------------------------------------------------------------------ 设置：语言、Agent 令牌、账号管理
@@ -854,8 +1072,33 @@ async function settingsView() {
   ];
   sec.push(await webhookSection());
   if (isAdmin()) sec.push(h("a", { href: "#/admin", class: "btn" }, icon(I.people, 16), t("accounts")));
-  sec.push(h("button", { class: "btn", type: "button", onclick: async () => { await sb.auth.signOut(); me = null; loginView(); } }, t("sign_out")));
-  shell(h("div", { class: "narrow stack" }, h("h1", { style: "font-size:20px" }, t("settings")), ...sec));
+  sec.push(passwordSection());
+  // 只退出这台设备；在别的手机、电脑上还登着的不受影响
+  sec.push(h("button", { class: "btn", type: "button", "data-action": "sign-out", onclick: async () => {
+    store.del(draftKey()); await sb.auth.signOut({ scope: "local" }); me = null; loginView(); } }, t("sign_out")));
+  return h("div", { class: "narrow stack" }, h("h1", { style: "font-size:20px" }, t("settings")), ...sec);
+}
+
+// 自己改密码：先用现在的密码确认是本人
+function passwordSection() {
+  const field = (id, ac) => h("input", { class: "i", id, type: "password", autocomplete: ac, required: true });
+  const cur = field("pw-cur", "current-password"), next = field("pw-new", "new-password");
+  const err = h("div", { class: "err", role: "alert", hidden: true });
+  const btn = h("button", { class: "btn primary", type: "submit", style: "align-self:flex-start" }, t("save_password"));
+  const fail = (m) => { err.textContent = m; err.hidden = false; btn.disabled = false; };
+  return h("form", { class: "card", "data-section": "password", novalidate: true, onsubmit: async (e) => {
+    e.preventDefault(); err.hidden = true;
+    if (next.value.length < 8) return fail(t("password_short"));
+    btn.disabled = true;
+    const { data: { session } } = await sb.auth.getSession();
+    const r = await sb.auth.signInWithPassword({ email: session?.user?.email, password: cur.value });
+    if (r.error) return fail(/invalid/i.test(r.error.message) ? t("password_wrong") : errText(r.error));
+    const { error } = await sb.auth.updateUser({ password: next.value });
+    if (error) return fail(/different|same/i.test(error.message) ? t("password_same") : errText(error));
+    cur.value = ""; next.value = ""; btn.disabled = false; toast(t("password_changed"));
+  } }, h("h2", {}, t("change_password")), err,
+    h("label", { class: "f", for: "pw-cur" }, t("current_password"), cur),
+    h("label", { class: "f", for: "pw-new" }, t("new_password"), next), btn);
 }
 
 // Agent 接收网址（Webhook）
@@ -881,7 +1124,7 @@ async function webhookSection() {
 }
 
 async function adminView() {
-  if (!isAdmin()) { location.hash = "#/"; return; }
+  if (!isAdmin()) { location.hash = "#/"; return null; }
   driversCache = null;  // 司机名单可能会变，回看板时重新读
   const users = await api("/admin/users");
   const f = { name: h("input", { class: "i", id: "nu-name" }), login: h("input", { class: "i", id: "nu-login", placeholder: t("login_ph") }),
@@ -929,7 +1172,7 @@ async function adminView() {
       r === "admin" ? h("p", { class: "tiny muted", style: "margin:0" }, t("role_hint_admin")) : null,
       list.length ? h("div", { class: "user-list" }, list.map(row)) : h("span", { class: "tiny muted" }, t("none_yet")));
   });
-  shell(h("div", { class: "narrow stack", style: "max-width:860px" },
+  return h("div", { class: "narrow stack", style: "max-width:860px" },
     h("h1", { style: "font-size:20px" }, t("accounts")),
     h("p", { class: "small muted", style: "margin:0" }, t("accounts_intro")),
     ...groups,
@@ -943,28 +1186,65 @@ async function adminView() {
           const r = await api("/admin/users", { method: "POST", body: JSON.stringify({ name: f.name.value, role: f.role.value, login: f.login.value, password: f.pw.value, lang: f.lang.value }) });
           toast(r.message); route();
         } catch (e) { toast(errText(e)); }
-      } }, t("add")))));
+      } }, t("add"))));
 }
 
 // ------------------------------------------------------------------ 路由与启动
-async function route() {
+const isHome = (hash) => !/^#\/(new|order|notifications|messages|settings|admin|history)/.test(hash);
+function viewFor(hash) {
+  let m;
+  if (hash === "#/new") return newOrderView();
+  if ((m = hash.match(/^#\/order\/(\d+)\/edit$/))) return editView(Number(m[1]));
+  if ((m = hash.match(/^#\/order\/(\d+)\/(cancel|undo)$/))) return reasonView(m[2], Number(m[1]));
+  if ((m = hash.match(/^#\/order\/(\d+)$/))) return orderView(Number(m[1]));
+  if (hash === "#/notifications") return notificationsView();
+  if ((m = hash.match(/^#\/messages(?:\/([\w-]+))?$/))) return messagesView(m[1] || null);
+  if (hash === "#/settings") return settingsView();
+  if (hash === "#/admin") return adminView();
+  if (/^#\/history(\?|$)/.test(hash)) return historyView(hashParams());
+  return homeView();
+}
+// 每个页面函数返回内容，由这里统一显示。点得快时，先点的那页如果回来得晚就丢掉。
+// keep：原地刷新，不滚回顶部；quiet：后台自动刷新，内容没变就不动，正在操作时也不动。
+async function route({ keep = false, quiet = false } = {}) {
   if (!me) return;
+  const seq = quiet ? routeSeq : ++routeSeq;
   const hash = location.hash || "#/";
-  try {
-    let m;
-    if (hash === "#/new") await newOrderView();
-    else if ((m = hash.match(/^#\/order\/(\d+)\/edit$/))) await editView(Number(m[1]));
-    else if ((m = hash.match(/^#\/order\/(\d+)\/cancel$/))) await cancelView(Number(m[1]));
-    else if ((m = hash.match(/^#\/order\/(\d+)$/))) await orderView(Number(m[1]));
-    else if (hash === "#/notifications") await notificationsView();
-    else if ((m = hash.match(/^#\/messages(?:\/([\w-]+))?$/))) await messagesView(m[1] || null);
-    else if (hash === "#/settings") await settingsView();
-    else if (hash === "#/admin") await adminView();
-    else await homeView();
-    window.scrollTo(0, 0);
-  } catch (e) {
-    shell(h("div", { class: "narrow stack" }, backLink(), h("div", { class: "err" }, t("error_prefix") + errText(e))));
+  let view;
+  try { view = await viewFor(hash); }
+  catch (e) {
+    if (quiet) { markRefreshed(false); return; }
+    view = h("div", { class: "narrow stack" }, backLink(), h("div", { class: "err" }, t("error_prefix") + errText(e)),
+      h("button", { class: "btn", type: "button", onclick: () => route() }, t("try_again")));
   }
+  if (!me || seq !== routeSeq || view == null) return;
+  loadedAt = Date.now();
+  if (quiet) {
+    if (busy()) return;
+    const next = h("main", {}, ...[view].flat()), cur = app.querySelector("main");
+    if (cur && cur.innerHTML === next.innerHTML) return markRefreshed(true);
+  }
+  const y = window.scrollY;
+  shell(...[view].flat());
+  window.scrollTo(0, keep || quiet ? y : 0);
+}
+// 正在填东西、选司机、拍照或提交时，不要自动刷新
+function busy() {
+  if (pickerOpen || document.querySelector("main .busy, main [disabled], main [data-hold]")) return true;
+  const a = document.activeElement;
+  if (a && a.closest?.("main") && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName)) return true;
+  return [...document.querySelectorAll("main select[data-order]")].some((x) => x.value);
+}
+function markRefreshed(ok) {
+  const el = document.querySelector("[data-refreshed]");
+  if (el) el.textContent = ok ? t("refreshed_now") : t("refresh_failed", { t: fmtClock(loadedAt) });
+}
+// 首页每分钟自动更新一次；切回这个页面时也更新（订单详情只在切回来时更新）
+async function tick(back = false) {
+  await refreshUnread();
+  if (!me || document.hidden || busy() || Date.now() - loadedAt < 15000) return;
+  const hash = location.hash || "#/";
+  if (isHome(hash) || (back && /^#\/order\/\d+$/.test(hash))) await route({ quiet: true });
 }
 
 async function boot() {
@@ -972,7 +1252,8 @@ async function boot() {
   if (!session) return loginView();
   const { data, error } = await sb.from("profiles").select("id,name,role,is_admin,active,lang").eq("id", session.user.id).maybeSingle();
   if (!error && !data && (await rpc("needs_bootstrap", {}).catch(() => false))) return bootstrapView();
-  if (error || !data || !data.active) { await sb.auth.signOut(); return loginView(t("account_not_ready")); }
+  if (error) return loginView(errText(error));   // 网络不好不等于账号有问题
+  if (!data || !data.active) { await sb.auth.signOut({ scope: "local" }); return loginView(t("account_not_ready")); }
   me = data;
   setLang(detectLang(me.lang));
   // 在登录页选过语言的，同步到账号上，这样 Agent 收到的回复也是这个语言
@@ -980,10 +1261,11 @@ async function boot() {
   if (saved && saved !== me.lang && ["zh", "en", "es"].includes(saved)) rpc("set_my_lang", { p_lang: saved }).then(() => (me.lang = saved)).catch(() => {});
   await refreshUnread();
   clearInterval(pollTimer);
-  pollTimer = setInterval(refreshUnread, 60000);
+  pollTimer = setInterval(tick, 60000);
   route();
 }
 
-window.addEventListener("hashchange", route);
+window.addEventListener("hashchange", () => route());
+document.addEventListener("visibilitychange", () => { if (!document.hidden && me) tick(true); });
 sb.auth.onAuthStateChange((ev) => { if (ev === "SIGNED_OUT") { me = null; loginView(); } });
 boot();

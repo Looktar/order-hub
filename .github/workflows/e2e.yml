@@ -3,9 +3,9 @@
 # 不会碰线上数据。截图在运行结果页面底部的 Artifacts 里下载。
 name: 端到端测试
 
+# 由"测试并部署"在部署之前调用：这里不通过，就不会部署到线上
 on:
-  push:
-    branches: [main]
+  workflow_call:
   workflow_dispatch:
 
 permissions:

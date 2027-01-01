@@ -14,8 +14,11 @@ export function validWebhookUrl(raw: string): string | null {
   if (u.protocol !== "https:") return null;
   const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
   if (host === "localhost" || host.endsWith(".local") || host.endsWith(".internal")) return null;
-  if (/^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host)) return null;
-  if (host === "::1" || host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe80")) return null;
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host) &&
+    (/^(127|10|0)\./.test(host) || /^192\.168\./.test(host) || /^169\.254\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host) || /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host))) return null;
+  // 带冒号的才是 IPv6 地址；fcm.example.com 这样的正常域名不受影响
+  if (host.includes(":") && (/^::1?$/.test(host) || /^::ffff:/.test(host) || /^f[cd]/.test(host) || /^fe[89ab]/.test(host))) return null;
   return u.toString();
 }
 
