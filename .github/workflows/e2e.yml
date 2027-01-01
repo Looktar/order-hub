@@ -22,9 +22,15 @@ jobs:
         run: curl -fsSL https://github.com/supabase/cli/releases/latest/download/supabase_linux_amd64.tar.gz | sudo tar -xz -C /usr/local/bin supabase && supabase --version
       - name: 启动本地 Supabase
         run: |
-          # 不需要的服务都不启动；偶尔遇到端口冲突就再试一次
+          # 这台机器自己往外连接时，可能随机占用 54322 这类端口，先把它们留出来
+          sudo sysctl -qw net.ipv4.ip_local_reserved_ports=54320-54329
+          # 不需要的服务都不启动；遇到端口冲突或下载限流就等一会儿再试，最多 4 次
           X=studio,imgproxy,postgres-meta,vector,logflare,realtime,inbucket
-          supabase start -x $X || { supabase stop --no-backup || true; sleep 5; supabase start -x $X; }
+          for n in 1 2 3 4; do
+            supabase start -x $X && break
+            [ $n = 4 ] && { echo "::error::本地 Supabase 启动失败（测试机器的问题，和代码无关，重新触发一次即可）"; exit 1; }
+            supabase stop --no-backup || true; sleep $((n * 15))
+          done
           supabase status -o env 2>/dev/null | sed 's/^/export /' > /tmp/sb.env
           cat /tmp/sb.env | grep -E 'API_URL' || true
       - name: 启动接口
